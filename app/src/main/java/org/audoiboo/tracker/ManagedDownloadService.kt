@@ -54,7 +54,11 @@ class ManagedDownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, notification("Audoiboo Tracker", "Керування завантаженнями"))
-        val id = intent?.getStringExtra(EXTRA_ID) ?: return START_NOT_STICKY
+        val id = intent?.getStringExtra(EXTRA_ID)
+        if (id == null) {
+            maybeStopForeground()
+            return START_NOT_STICKY
+        }
         when (intent.action) {
             ACTION_PAUSE -> {
                 pauses.getOrPut(id) { AtomicBoolean(false) }.set(true)
@@ -67,11 +71,35 @@ class ManagedDownloadService : Service() {
                 maybeStopForeground()
             }
             ACTION_START, ACTION_RESUME -> {
-                val record = ManagedDownloads.get(this, id) ?: return START_NOT_STICKY
-                if (DownloadControlPolicy.canStart(record.state) && starts.request(id)) launchReserved(id)
+                val record = ManagedDownloads.get(this, id)
+                val canStart = record != null && DownloadControlPolicy.canStart(record.state)
+                if (DownloadServiceCommandPolicy.shouldStopWhenIdle(
+                        action = intent.action,
+                        hasId = true,
+                        hasRecord = record != null,
+                        canStart = canStart
+                    )
+                ) {
+                    maybeStopForeground()
+                    return START_NOT_STICKY
+                }
+                if (starts.request(id)) launchReserved(id)
+            }
+            else -> {
+                maybeStopForeground()
+                return START_NOT_STICKY
             }
         }
         return START_REDELIVER_INTENT
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        starts.clearQueued()
+        starts.activeIds().forEach { id ->
+            pauses.getOrPut(id) { AtomicBoolean(false) }.set(true)
+        }
+        stopForeground(STOP_FOREGROUND_DETACH)
+        stopSelf(startId)
     }
 
     private fun launchReserved(id: String) {

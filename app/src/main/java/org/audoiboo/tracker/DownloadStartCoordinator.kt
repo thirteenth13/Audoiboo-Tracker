@@ -48,4 +48,13 @@ internal class DownloadStartCoordinator(private val maxConcurrent: Int) {
     @Synchronized fun isQueued(id: String): Boolean = id in queuedSet
     @Synchronized fun activeCount(): Int = active.size
     @Synchronized fun queuedCount(): Int = queued.size
+    @Synchronized fun activeIds(): Set<String> = active.toSet()
+
+    @Synchronized
+    fun clearQueued(): List<String> {
+        val removed = queued.toList()
+        queued.clear()
+        queuedSet.clear()
+        return removed
+    }
 }

@@ -43,4 +43,27 @@ class DownloadStartCoordinatorTest {
         assertFalse(coordinator.isQueued("b"))
         assertEquals(null, coordinator.finished("a"))
     }
+
+    @Test fun activeIdsReturnsSnapshotAndClearQueuedDrainsQueue() {
+        val coordinator = DownloadStartCoordinator(2)
+        assertTrue(coordinator.request("a"))
+        assertTrue(coordinator.request("b"))
+        assertFalse(coordinator.request("c"))
+        assertFalse(coordinator.request("d"))
+
+        val activeSnapshot = coordinator.activeIds()
+        assertEquals(setOf("a", "b"), activeSnapshot)
+
+        val cleared = coordinator.clearQueued()
+        assertEquals(listOf("c", "d"), cleared)
+        assertEquals(0, coordinator.queuedCount())
+        assertFalse(coordinator.isQueued("c"))
+        assertFalse(coordinator.isQueued("d"))
+        assertEquals(setOf("a", "b"), coordinator.activeIds())
+
+        assertEquals(null, coordinator.finished("a"))
+        assertEquals(setOf("b"), coordinator.activeIds())
+        assertEquals(setOf("a", "b"), activeSnapshot)
+        assertEquals(emptyList<String>(), coordinator.clearQueued())
+    }
 }

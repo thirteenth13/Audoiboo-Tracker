@@ -68,20 +68,17 @@ internal object PlayerMediaCache {
         }
     }
 
-    fun cachedCover(dirKey: String): Bitmap? = coverCache.get(normalizeDirKey(dirKey))?.bitmap
+    internal fun coverCacheKey(path: String): String = path.replace('\\', '/').trimEnd('/')
+
+    fun cachedCover(dirKey: String): Bitmap? = coverCache.get(coverCacheKey(dirKey))?.bitmap
 
     suspend fun embeddedCover(context: Context, tracks: List<AudioTrack>, preferred: Uri? = null): Bitmap? {
         if (tracks.isEmpty()) return null
-        val dirKey = normalizeDirKey(tracks.first().relativePath)
-        val cacheKey = if (preferred != null) "$dirKey#$preferred" else dirKey
-        coverCache.get(cacheKey)?.let { return it.bitmap }
-        if (preferred != null && dirKey.isNotEmpty()) {
-            val dirEntry = coverCache.get(dirKey)
-            if (dirEntry != null && dirEntry.bitmap == null) return null
-        }
+        val dirKey = coverCacheKey(tracks.first().relativePath)
+        coverCache.get(dirKey)?.let { return it.bitmap }
         val appContext = context.applicationContext
         return withContext(Dispatchers.IO) {
-            coverCache.get(cacheKey)?.let { return@withContext it.bitmap }
+            coverCache.get(dirKey)?.let { return@withContext it.bitmap }
             val ordered = buildList {
                 preferred?.let { p -> tracks.firstOrNull { it.uri == p }?.let(::add) }
                 tracks.forEach { track -> if (none { it.uri == track.uri }) add(track) }
@@ -91,11 +88,7 @@ internal object PlayerMediaCache {
                 decoded = decodeEmbeddedPicture(appContext, track.uri)
                 if (decoded != null) break
             }
-            val entry = CoverEntry(decoded)
-            coverCache.put(cacheKey, entry)
-            if (preferred != null && dirKey.isNotEmpty() && (!coverCache.contains(dirKey) || decoded == null)) {
-                coverCache.put(dirKey, entry)
-            }
+            coverCache.put(dirKey, CoverEntry(decoded))
             decoded
         }
     }
@@ -104,8 +97,6 @@ internal object PlayerMediaCache {
         durationCache.clear()
         coverCache.clear()
     }
-
-    private fun normalizeDirKey(path: String): String = path.replace('\\', '/').trimEnd('/')
 
     private fun decodeEmbeddedPicture(context: Context, uri: Uri): Bitmap? = runCatching {
         val retriever = MediaMetadataRetriever()

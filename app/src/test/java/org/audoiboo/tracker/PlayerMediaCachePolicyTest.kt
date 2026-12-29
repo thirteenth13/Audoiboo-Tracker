@@ -43,4 +43,13 @@ class PlayerMediaCachePolicyTest {
         assertFalse(cache.contains("b"))
         assertNull(cache.get("a"))
     }
+
+    @Test fun coverCacheKeyNormalizesBookDirectoryPaths() {
+        val k1 = PlayerMediaCache.coverCacheKey("Download/Audoiboo/Book 1/")
+        val k2 = PlayerMediaCache.coverCacheKey("Download\\Audoiboo\\Book 1\\")
+        val k3 = PlayerMediaCache.coverCacheKey("Download/Audoiboo/Book 1")
+        assertEquals("Download/Audoiboo/Book 1", k1)
+        assertEquals(k1, k2)
+        assertEquals(k1, k3)
+    }
 }

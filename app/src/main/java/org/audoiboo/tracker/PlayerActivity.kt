@@ -45,11 +45,13 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class AudioTrack(val uri: Uri, val name: String, val relativePath: String)
 private data class AudioBookGroup(
@@ -113,23 +115,30 @@ private fun PlayerScreen(activity: ComponentActivity, initialDir: String?, initi
     val books by produceState(initialValue = emptyList<AudioBookGroup>(), allTracks, trackerRevision) {
         value = withContext(Dispatchers.Default) { groupTracksIntoBooks(activity, allTracks) }
     }
-    LaunchedEffect(books, trackPositions) {
-        val loadedAny = withContext(Dispatchers.IO) {
-            var updated = false
-            val brokenSet = PlayerExtras.brokenUris(activity)
-            for (book in books) {
-                val broken = PlayerLogic.brokenIndices(book.tracks.map { it.uri.toString() }, brokenSet)
-                book.tracks.forEachIndexed { i, track ->
-                    val pos = trackPositions[track.uri.toString()] ?: PlayerPrefs.position(activity, track.uri)
-                    if (i !in broken && pos > 0L && PlayerMediaCache.cachedDurationMs(track.uri) == null) {
-                        PlayerMediaCache.durationMs(activity, track.uri)
-                        updated = true
+    val startedTrackUris = remember(trackPositions) {
+        trackPositions.filterValues { it > 0L }.keys.toSet()
+    }
+    LaunchedEffect(books, startedTrackUris) {
+        val loadedAny = AtomicBoolean(false)
+        try {
+            withContext(Dispatchers.IO) {
+                val brokenSet = PlayerExtras.brokenUris(activity)
+                for (book in books) {
+                    val broken = PlayerLogic.brokenIndices(book.tracks.map { it.uri.toString() }, brokenSet)
+                    book.tracks.forEachIndexed { i, track ->
+                        ensureActive()
+                        val uriKey = track.uri.toString()
+                        val started = uriKey in startedTrackUris || PlayerPrefs.position(activity, track.uri) > 0L
+                        if (i !in broken && started && PlayerMediaCache.cachedDurationMs(track.uri) == null) {
+                            PlayerMediaCache.durationMs(activity, track.uri)
+                            loadedAny.set(true)
+                        }
                     }
                 }
             }
-            updated
+        } finally {
+            if (loadedAny.get()) durationRevision++
         }
-        if (loadedAny) durationRevision++
     }
     var queueDirs by remember { mutableStateOf(initialSnapshot?.queue?.takeIf { it.isNotEmpty() } ?: PlaybackQueueStore.current(activity)) }
     var activeDir by remember { mutableStateOf(initialDir ?: initialSnapshot?.dir ?: PlayerExtras.resume(activity)?.dir) }
@@ -156,8 +165,7 @@ private fun PlayerScreen(activity: ComponentActivity, initialDir: String?, initi
     val embeddedCover by produceState<Bitmap?>(
         initialValue = activeDir?.let { PlayerMediaCache.cachedCover(it) },
         activeDir,
-        tracks,
-        current?.uri
+        tracks
     ) {
         value = if (tracks.isEmpty()) null else PlayerMediaCache.embeddedCover(activity, tracks, current?.uri)
     }

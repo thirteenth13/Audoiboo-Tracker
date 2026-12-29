@@ -36,6 +36,11 @@ object BackupStore {
         runCatching { runBlocking(Dispatchers.IO) { PlaybackStateRepository.exportQueueJson(app) } }.getOrNull()?.let { root.put("roomPlaybackQueue", it) }
         runCatching { runBlocking(Dispatchers.IO) { PlaybackStateRepository.exportResumeJson(app) } }.getOrNull()?.let { root.put("roomPlaybackResume", it) }
         runCatching { runBlocking(Dispatchers.IO) { PlayerStateStore.exportJson(app) } }.getOrNull()?.let { root.put("roomPlayerState", it) }
+        root.put(
+            "playerLibrary",
+            runCatching { runBlocking(Dispatchers.IO) { PlayerLibrary.exportBackupJson(app) } }
+                .getOrElse { prefsToJson(context, "player_library") }
+        )
         runCatching { ManagedDownloadRoomStore.exportJson(app) }.getOrNull()?.let { root.put("downloads", it) }
         if (includeBookmarks || includeStatistics) {
             runCatching { runBlocking(Dispatchers.IO) { PlayerExtrasRepository.exportJson(app) } }.getOrNull()?.let { root.put("roomPlayerExtras", it) }
@@ -58,6 +63,7 @@ object BackupStore {
         root.put("roomPlaybackQueue", PlaybackStateRepository.exportQueueJson(app))
         PlaybackStateRepository.exportResumeJson(app)?.let { root.put("roomPlaybackResume", it) }
         root.put("roomPlayerState", PlayerStateStore.exportJson(app))
+        root.put("playerLibrary", PlayerLibrary.exportBackupJson(app))
         root.put("downloads", ManagedDownloadRoomStore.exportJson(app))
         if (includeBookmarks || includeStatistics) root.put("roomPlayerExtras", PlayerExtrasRepository.exportJson(app))
         if (includeSettings) root.put("settings", PreferenceDataStore.exportJson(app))
@@ -143,6 +149,10 @@ object BackupStore {
         TrackPositionStore.restoreJson(context, root.optJSONObject("roomTrackPositions"))
         PlaybackStateRepository.restoreRoomState(context, root.optJSONArray("roomPlaybackQueue"), root.optJSONObject("roomPlaybackResume"))
         root.optJSONObject("roomPlayerState")?.let { PlayerStateStore.restoreJson(context, it) }
+        root.optJSONObject("playerLibrary")?.let { json ->
+            val rawItems = if (json.isNull("items")) null else json.optString("items")
+            PlayerLibrary.replaceAllFromRoom(context, PlayerLibraryMigrationPolicy.parseLegacyJson(rawItems))
+        }
         root.optJSONObject("roomPlayerExtras")?.let { PlayerExtrasRepository.restoreJson(context, it) }
         PlayerExtrasStore.refresh(context)
         root.optJSONObject("settings")?.let { PreferenceDataStore.restoreJson(context, it) }
@@ -151,7 +161,6 @@ object BackupStore {
     }
 
     private fun addSharedState(context: Context, root: JSONObject, includeSettings: Boolean, includeBookmarks: Boolean) {
-        root.put("playerLibrary", prefsToJson(context, "player_library"))
         if (includeSettings) {
             root.put("playerSettings", prefsToJson(context, "player_settings"))
             root.put("audioEnhancement", prefsToJson(context, "audio_enhancement"))
@@ -167,7 +176,6 @@ object BackupStore {
         root.optJSONObject("audioEnhancement")?.let { jsonToPrefs(context, "audio_enhancement", it) }
         root.optJSONObject("seriesAutomation")?.let { jsonToPrefs(context, "series_automation", it) }
         root.optJSONObject("bookmarks")?.let { jsonToPrefs(context, "bookmarks", it) }
-        root.optJSONObject("playerLibrary")?.let { jsonToPrefs(context, "player_library", it) }
         root.optJSONObject("storageAccess")?.let { jsonToPrefs(context, "storage_access", it) }
         root.optJSONObject("networkFallback")?.let { restoreNetworkFallback(context, it) }
     }

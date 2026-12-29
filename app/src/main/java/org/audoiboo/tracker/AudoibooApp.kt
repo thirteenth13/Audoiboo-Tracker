@@ -65,6 +65,7 @@ class AudoibooApp : Application() {
         PlayerExtrasStore.initialize(this)
         PlayerTagStore.initialize(this)
         PlayerStateStore.initialize(this)
+        PlayerLibrary.initialize(this)
         DeviceWebViewResolutionRuntime.initialize(this)
         CatalogLibrarySourcePlugin.initialize(this)
 

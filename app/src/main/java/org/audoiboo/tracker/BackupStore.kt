@@ -145,14 +145,14 @@ object BackupStore {
     private suspend fun restoreRoomState(context: Context, tracker: String, root: JSONObject) {
         LibraryRepository.restoreLegacyJson(context, tracker)
         root.optJSONObject("roomTags")?.let { LibraryRepository.restoreTagsJson(context, it) }
-        PlayerTagStore.refresh(context)
-        TrackPositionStore.restoreJson(context, root.optJSONObject("roomTrackPositions"))
-        PlaybackStateRepository.restoreRoomState(context, root.optJSONArray("roomPlaybackQueue"), root.optJSONObject("roomPlaybackResume"))
-        root.optJSONObject("roomPlayerState")?.let { PlayerStateStore.restoreJson(context, it) }
         root.optJSONObject("playerLibrary")?.let { json ->
             val rawItems = if (json.isNull("items")) null else json.optString("items")
             PlayerLibrary.replaceAllFromRoom(context, PlayerLibraryMigrationPolicy.parseLegacyJson(rawItems))
         }
+        PlayerTagStore.refresh(context)
+        TrackPositionStore.restoreJson(context, root.optJSONObject("roomTrackPositions"))
+        PlaybackStateRepository.restoreRoomState(context, root.optJSONArray("roomPlaybackQueue"), root.optJSONObject("roomPlaybackResume"))
+        root.optJSONObject("roomPlayerState")?.let { PlayerStateStore.restoreJson(context, it) }
         root.optJSONObject("roomPlayerExtras")?.let { PlayerExtrasRepository.restoreJson(context, it) }
         PlayerExtrasStore.refresh(context)
         root.optJSONObject("settings")?.let { PreferenceDataStore.restoreJson(context, it) }

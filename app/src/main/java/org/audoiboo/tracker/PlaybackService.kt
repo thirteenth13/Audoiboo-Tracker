@@ -24,6 +24,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -40,13 +42,17 @@ internal object PlayerLibrary {
     private const val PREFS = "player_library"
     private const val KEY = "items"
 
+    // Dispatchers.IO.limitedParallelism(1) preserves FIFO launch order up to writeMutex.lock(),
+    // while writeMutex enforces strict mutual exclusion across Room suspending calls.
     private val writeDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val writeScope = CoroutineScope(SupervisorJob() + writeDispatcher)
     private val observeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val writeMutex = Mutex()
     private val state = MutableStateFlow<List<PlayerLibraryItem>>(emptyList())
     private val initLock = Any()
     private val stateLock = Any()
     @Volatile private var initialized = false
+    private var migrationDone = false
     private var inFlightWrites = 0
 
     fun observe(): StateFlow<List<PlayerLibraryItem>> = state.asStateFlow()
@@ -59,18 +65,20 @@ internal object PlayerLibrary {
         }
         val app = context.applicationContext
         writeScope.launch {
-            runCatching { migrateLegacyPrefsIfNeeded(app) }
             runCatching {
-                val initial = AudoibooDatabase.get(app).libraryDao().playerLibrary().map { it.toLibraryItem() }
-                synchronized(stateLock) {
-                    if (inFlightWrites == 0) state.value = initial
+                writeMutex.withLock {
+                    ensureMigratedLocked(app)
+                    val initial = AudoibooDatabase.get(app).libraryDao().playerLibrary().map { it.toLibraryItem() }
+                    synchronized(stateLock) {
+                        if (inFlightWrites == 0) state.value = initial
+                    }
                 }
             }
             observeScope.launch {
                 AudoibooDatabase.get(app).libraryDao().observePlayerLibrary().collect { rows ->
                     val mapped = rows.map { it.toLibraryItem() }
                     synchronized(stateLock) {
-                        if (inFlightWrites == 0) state.value = mapped
+                        if (inFlightWrites == 0 && !writeMutex.isLocked) state.value = mapped
                     }
                 }
             }
@@ -91,10 +99,15 @@ internal object PlayerLibrary {
         }
         val app = context.applicationContext
         writeScope.launch {
-            try {
-                runCatching { AudoibooDatabase.get(app).libraryDao().upsertPlayerLibraryItem(item.toEntity()) }
-            } finally {
-                onWriteFinished(app)
+            writeMutex.withLock {
+                try {
+                    runCatching {
+                        ensureMigratedLocked(app)
+                        AudoibooDatabase.get(app).libraryDao().upsertPlayerLibraryItem(item.toEntity())
+                    }
+                } finally {
+                    onWriteFinishedLocked(app)
+                }
             }
         }
     }
@@ -108,10 +121,15 @@ internal object PlayerLibrary {
         }
         val app = context.applicationContext
         writeScope.launch {
-            try {
-                runCatching { AudoibooDatabase.get(app).libraryDao().replacePlayerLibrary(clean.map { it.toEntity() }) }
-            } finally {
-                onWriteFinished(app)
+            writeMutex.withLock {
+                try {
+                    runCatching {
+                        ensureMigratedLocked(app)
+                        AudoibooDatabase.get(app).libraryDao().replacePlayerLibrary(clean.map { it.toEntity() })
+                    }
+                } finally {
+                    onWriteFinishedLocked(app)
+                }
             }
         }
     }
@@ -122,12 +140,15 @@ internal object PlayerLibrary {
         val clean = deduplicate(items)
         val entities = clean.map { it.toEntity() }
         withContext(writeDispatcher) {
-            val dao = AudoibooDatabase.get(app).libraryDao()
-            dao.replacePlayerLibrary(entities)
-            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY).apply()
-            val refreshed = dao.playerLibrary().map { it.toLibraryItem() }
-            synchronized(stateLock) {
-                if (inFlightWrites == 0) state.value = refreshed
+            writeMutex.withLock {
+                val dao = AudoibooDatabase.get(app).libraryDao()
+                dao.replacePlayerLibrary(entities)
+                app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY).commit()
+                migrationDone = true
+                val refreshed = dao.playerLibrary().map { it.toLibraryItem() }
+                synchronized(stateLock) {
+                    state.value = refreshed
+                }
             }
         }
     }
@@ -136,8 +157,11 @@ internal object PlayerLibrary {
         val app = context.applicationContext
         initialize(app)
         return withContext(writeDispatcher) {
-            val rows = AudoibooDatabase.get(app).libraryDao().playerLibrary()
-            PlayerLibraryMigrationPolicy.toBackupJson(rows.map { it.toLibraryItem() })
+            writeMutex.withLock {
+                ensureMigratedLocked(app)
+                val rows = AudoibooDatabase.get(app).libraryDao().playerLibrary()
+                PlayerLibraryMigrationPolicy.toBackupJson(rows.map { it.toLibraryItem() })
+            }
         }
     }
 
@@ -151,7 +175,8 @@ internal object PlayerLibrary {
         return if (relativeDir.isNullOrBlank()) all else all.filter { it.relativePath.contains(relativeDir, ignoreCase = true) }
     }
 
-    private suspend fun migrateLegacyPrefsIfNeeded(app: Context) {
+    private suspend fun ensureMigratedLocked(app: Context) {
+        if (migrationDone) return
         val dao = AudoibooDatabase.get(app).libraryDao()
         var roomRows = dao.playerLibrary()
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -169,9 +194,10 @@ internal object PlayerLibrary {
         if (PlayerLibraryMigrationPolicy.shouldClearLegacyPrefs(roomRows.size, parsedCount, rawWasPresent)) {
             prefs.edit().remove(KEY).apply()
         }
+        migrationDone = true
     }
 
-    private suspend fun onWriteFinished(app: Context) {
+    private suspend fun onWriteFinishedLocked(app: Context) {
         val shouldSync = synchronized(stateLock) {
             inFlightWrites = (inFlightWrites - 1).coerceAtLeast(0)
             inFlightWrites == 0

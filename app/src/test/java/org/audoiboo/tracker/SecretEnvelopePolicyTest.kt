@@ -4,8 +4,11 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.security.InvalidKeyException
+import java.security.UnrecoverableKeyException
 
 class SecretEnvelopePolicyTest {
     @Test fun detectsEncryptedPrefixOnly() {
@@ -79,5 +82,62 @@ class SecretEnvelopePolicyTest {
 
         val encoded = SecretEnvelopePolicy.encodeEnvelope(ByteArray(12) { 3 }, ByteArray(16) { 4 })
         assertEquals(SecretReadResult("", needsMigration = false), SecretCipher.decryptWithMigrationFlag(encoded))
+    }
+
+    @Test fun encryptWithRecoveryRecoversOnceFromInvalidatedOrUnrecoverableKey() {
+        var recreateCalls = 0
+        val recoveredFromInvalidKey = SecretCipher.encryptWithRecovery(
+            plain = "secret",
+            loadOrCreateKey = { "stale-key" },
+            recreateKey = {
+                recreateCalls++
+                "fresh-key"
+            },
+            encryptWithKey = { plain, key ->
+                if (key == "stale-key") throw InvalidKeyException("key permanently invalidated")
+                "enc:v1:0102:${plain.length}:$key"
+            }
+        )
+        assertEquals("enc:v1:0102:6:fresh-key", recoveredFromInvalidKey)
+        assertEquals(1, recreateCalls)
+
+        var unrecoverableRecreateCalls = 0
+        val recoveredFromUnrecoverable = SecretCipher.encryptWithRecovery(
+            plain = "secret2",
+            loadOrCreateKey = { throw UnrecoverableKeyException("corrupted keystore entry") },
+            recreateKey = {
+                unrecoverableRecreateCalls++
+                "rebuilt-key"
+            },
+            encryptWithKey = { plain, key -> "enc:v1:0304:${plain.length}:$key" }
+        )
+        assertEquals("enc:v1:0304:7:rebuilt-key", recoveredFromUnrecoverable)
+        assertEquals(1, unrecoverableRecreateCalls)
+    }
+
+    @Test fun encryptWithRecoveryPropagatesIfRetryFailsAndNeverFallsBackToPlaintext() {
+        var recreateCalls = 0
+        assertThrows(InvalidKeyException::class.java) {
+            SecretCipher.encryptWithRecovery(
+                plain = "top-secret",
+                loadOrCreateKey = { "bad-key-1" },
+                recreateKey = {
+                    recreateCalls++
+                    "bad-key-2"
+                },
+                encryptWithKey = { _, _ -> throw InvalidKeyException("keystore broken") }
+            )
+        }
+        assertEquals(1, recreateCalls)
+
+        assertEquals(
+            "",
+            SecretCipher.encryptWithRecovery(
+                plain = "",
+                loadOrCreateKey = { error("must not load key for empty string") },
+                recreateKey = { error("must not recreate key for empty string") },
+                encryptWithKey = { _, _ -> error("must not encrypt empty string") }
+            )
+        )
     }
 }

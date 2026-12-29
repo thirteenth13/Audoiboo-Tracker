@@ -90,11 +90,26 @@ internal object SecretCipher {
 
     fun encrypt(plain: String): String {
         if (plain.isEmpty()) return ""
-        val key = getOrCreateKey()
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        val ciphertext = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-        return SecretEnvelopePolicy.encodeEnvelope(cipher.iv, ciphertext)
+        return encryptWithRecovery(
+            plain = plain,
+            loadOrCreateKey = ::getOrCreateKey,
+            recreateKey = ::recreateKey,
+            encryptWithKey = ::encryptWithKey
+        )
+    }
+
+    internal fun <K> encryptWithRecovery(
+        plain: String,
+        loadOrCreateKey: () -> K,
+        recreateKey: () -> K,
+        encryptWithKey: (plain: String, key: K) -> String
+    ): String {
+        if (plain.isEmpty()) return ""
+        return try {
+            encryptWithKey(plain, loadOrCreateKey())
+        } catch (_: GeneralSecurityException) {
+            encryptWithKey(plain, recreateKey())
+        }
     }
 
     fun decryptWithMigrationFlag(stored: String?): SecretReadResult {
@@ -112,6 +127,13 @@ internal object SecretCipher {
         }
     }
 
+    private fun encryptWithKey(plain: String, key: SecretKey): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val ciphertext = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        return SecretEnvelopePolicy.encodeEnvelope(cipher.iv, ciphertext)
+    }
+
     private fun getExistingKey(): SecretKey? {
         synchronized(keyLock) {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -122,19 +144,40 @@ internal object SecretCipher {
     private fun getOrCreateKey(): SecretKey {
         synchronized(keyLock) {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-            val spec = KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(KEY_SIZE_BITS)
-                .setRandomizedEncryptionRequired(true)
-                .build()
-            generator.init(spec)
-            return generator.generateKey()
+            val existing = try {
+                keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+            } catch (_: GeneralSecurityException) {
+                runCatching { keyStore.deleteEntry(KEY_ALIAS) }
+                null
+            }
+            if (existing != null) return existing
+            if (runCatching { keyStore.containsAlias(KEY_ALIAS) }.getOrDefault(false)) {
+                runCatching { keyStore.deleteEntry(KEY_ALIAS) }
+            }
+            return generateKey()
         }
+    }
+
+    private fun recreateKey(): SecretKey {
+        synchronized(keyLock) {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            runCatching { keyStore.deleteEntry(KEY_ALIAS) }
+            return generateKey()
+        }
+    }
+
+    private fun generateKey(): SecretKey {
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(KEY_SIZE_BITS)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
     }
 }

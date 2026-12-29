@@ -13,6 +13,7 @@ import android.os.Environment
 import android.os.IBinder
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -97,7 +98,7 @@ class ManagedDownloadService : Service() {
         starts.activeIds().forEach { id ->
             pauses.getOrPut(id) { AtomicBoolean(false) }.set(true)
         }
-        stopForeground(STOP_FOREGROUND_DETACH)
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
         stopSelf(startId)
     }
 
@@ -142,7 +143,7 @@ class ManagedDownloadService : Service() {
 
     private fun maybeStopForeground() {
         if (running.isEmpty() && starts.activeCount() == 0 && starts.queuedCount() == 0) {
-            stopForeground(STOP_FOREGROUND_DETACH)
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
             stopSelf()
         }
     }

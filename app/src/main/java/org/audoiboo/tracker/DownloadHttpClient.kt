@@ -9,6 +9,7 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import okhttp3.Authenticator
 import okhttp3.Credentials
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -18,6 +19,12 @@ import org.audoiboo.tracker.plugin.NetworkProxyType
 
 /** Pure network fallback and proxy-auth rules for managed archive downloads. */
 internal object DownloadNetworkFallbackPolicy {
+    fun sanitizeReferer(referer: String): String? {
+        val trimmed = referer.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.code < 0x20 || it.code == 0x7F }) return null
+        return trimmed.toHttpUrlOrNull()?.toString()
+    }
+
     fun shouldRetryViaProxy(error: Throwable, proxy: NetworkProxyConfig): Boolean {
         if (!proxy.isUsable) return false
         return generateSequence(error) { it.cause }.any {
@@ -59,7 +66,7 @@ internal object DownloadHttpClient {
             .get()
             .header("User-Agent", USER_AGENT)
             .apply {
-                if (referer.isNotBlank()) header("Referer", referer)
+                DownloadNetworkFallbackPolicy.sanitizeReferer(referer)?.let { header("Referer", it) }
                 if (rangeStart > 0L) header("Range", "bytes=$rangeStart-")
             }
             .build()

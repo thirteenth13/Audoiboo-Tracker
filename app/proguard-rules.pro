@@ -15,3 +15,7 @@
 -keep public class org.audoiboo.tracker.SleepTimerService
 -keep public class org.audoiboo.tracker.ContinueListeningWidget
 -keep public class org.audoiboo.tracker.DownloadRecoveryReceiver
+
+# Sherpa-ONNX uses JNI reflection into Kotlin/Java config and result classes.
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-keep public class org.audoiboo.tracker.tts.TtsPauseReceiver

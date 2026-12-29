@@ -1,6 +1,7 @@
 package org.audoiboo.tracker.plugin
 
 import android.content.Context
+import org.audoiboo.tracker.SecretCipher
 
 internal enum class NetworkProxyType { HTTP, SOCKS5 }
 
@@ -57,7 +58,7 @@ internal object NetworkFallbackSettings {
             .putString(HOST, clean.host)
             .putInt(PORT, clean.port)
             .putString(USER, clean.username)
-            .putString(PASS, clean.password)
+            .putString(PASS, SecretCipher.encrypt(clean.password))
             .apply()
         appContext = app
         cached = clean
@@ -68,13 +69,17 @@ internal object NetworkFallbackSettings {
         val type = runCatching {
             NetworkProxyType.valueOf(p.getString(TYPE, NetworkProxyType.HTTP.name).orEmpty())
         }.getOrDefault(NetworkProxyType.HTTP)
+        val passwordResult = SecretCipher.decryptWithMigrationFlag(p.getString(PASS, null))
+        if (passwordResult.needsMigration) {
+            runCatching { p.edit().putString(PASS, SecretCipher.encrypt(passwordResult.value)).apply() }
+        }
         return NetworkProxyConfig(
             enabled = p.getBoolean(ENABLED, false),
             type = type,
             host = p.getString(HOST, "").orEmpty(),
             port = p.getInt(PORT, 0),
             username = p.getString(USER, "").orEmpty(),
-            password = p.getString(PASS, "").orEmpty()
+            password = passwordResult.value
         ).sanitized()
     }
 }

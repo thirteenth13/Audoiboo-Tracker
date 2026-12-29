@@ -150,7 +150,7 @@ object BackupStore {
             root.put("audioEnhancement", prefsToJson(context, "audio_enhancement"))
             root.put("seriesAutomation", prefsToJson(context, "series_automation"))
             root.put("storageAccess", prefsToJson(context, "storage_access"))
-            root.put("networkFallback", prefsToJson(context, "network_fallback"))
+            root.put("networkFallback", BackupSanitizationPolicy.sanitizeNetworkFallback(prefsToJson(context, "network_fallback")))
         }
         if (includeBookmarks) root.put("bookmarks", prefsToJson(context, "bookmarks"))
     }
@@ -162,7 +162,31 @@ object BackupStore {
         root.optJSONObject("bookmarks")?.let { jsonToPrefs(context, "bookmarks", it) }
         root.optJSONObject("playerLibrary")?.let { jsonToPrefs(context, "player_library", it) }
         root.optJSONObject("storageAccess")?.let { jsonToPrefs(context, "storage_access", it) }
-        root.optJSONObject("networkFallback")?.let { jsonToPrefs(context, "network_fallback", it) }
+        root.optJSONObject("networkFallback")?.let { restoreNetworkFallback(context, it) }
+    }
+
+    private fun restoreNetworkFallback(context: Context, incoming: JSONObject) {
+        val prefs = context.getSharedPreferences("network_fallback", Context.MODE_PRIVATE)
+        val merged = BackupSanitizationPolicy.mergeRestoredNetworkFallback(prefs.all, incoming)
+        val e = prefs.edit().clear()
+        merged.forEach { (k, v) ->
+            when (v) {
+                is Boolean -> e.putBoolean(k, v)
+                is Int -> e.putInt(k, v)
+                is Long -> e.putLong(k, v)
+                is Float -> e.putFloat(k, v)
+                is Double -> e.putFloat(k, v.toFloat())
+                is String -> {
+                    val value = if (k == "proxy_pass") {
+                        BackupSanitizationPolicy.prepareProxyPasswordForStorage(v, SecretCipher::encrypt)
+                    } else {
+                        v
+                    }
+                    e.putString(k, value)
+                }
+            }
+        }
+        e.commit()
     }
 
     private suspend fun recoverAfterRestore(context: Context) {

@@ -17,7 +17,8 @@
     <application
         android:name=".AudoibooApp"
         android:allowBackup="true"
-        android:fullBackupContent="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="Audoiboo Tracker"
         android:icon="@drawable/ic_launcher_audoiboo"
         android:roundIcon="@drawable/ic_launcher_audoiboo"

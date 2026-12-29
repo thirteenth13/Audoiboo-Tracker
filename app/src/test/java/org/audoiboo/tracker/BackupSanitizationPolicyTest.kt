@@ -121,4 +121,67 @@ class BackupSanitizationPolicyTest {
         assertEquals("   ", BackupSanitizationPolicy.prepareProxyPasswordForStorage("   ", fakeEncrypt))
         assertEquals(1, encryptCalls)
     }
+
+    @Test fun snapshotPreservesLocalCredentialsAcrossFailedHostSwitchRollback() {
+        val prefs = linkedMapOf<String, Any?>(
+            "proxy_enabled" to true,
+            "proxy_type" to "SOCKS5",
+            "proxy_host" to "old.example",
+            "proxy_port" to 1080,
+            "proxy_user" to "alice",
+            "proxy_pass" to "enc:v1:local"
+        )
+        val snapshot = BackupSanitizationPolicy.snapshotNetworkFallback(prefs)
+        val rollbackSanitized = BackupSanitizationPolicy.sanitizeNetworkFallback(JSONObject(prefs))
+        assertFalse(rollbackSanitized.has("proxy_user"))
+        assertFalse(rollbackSanitized.has("proxy_pass"))
+
+        val incomingSwitchHost = JSONObject()
+            .put("proxy_enabled", true)
+            .put("proxy_host", "new.example")
+            .put("proxy_port", 8080)
+        val afterFailedApply = BackupSanitizationPolicy.mergeRestoredNetworkFallback(prefs, incomingSwitchHost)
+        prefs.clear()
+        prefs.putAll(afterFailedApply)
+        assertFalse(prefs.containsKey("proxy_user"))
+        assertFalse(prefs.containsKey("proxy_pass"))
+
+        // Applying sanitized rollback JSON alone cannot recover credentials because host switched.
+        val sanitizedRollbackOnly = BackupSanitizationPolicy.mergeRestoredNetworkFallback(prefs, rollbackSanitized)
+        assertEquals("old.example", sanitizedRollbackOnly["proxy_host"])
+        assertFalse(sanitizedRollbackOnly.containsKey("proxy_user"))
+        assertFalse(sanitizedRollbackOnly.containsKey("proxy_pass"))
+
+        // Restoring the in-memory snapshot recovers all fields and encrypted password without re-encrypting.
+        var encryptCalls = 0
+        val restoredFromSnapshot = BackupSanitizationPolicy.prepareNetworkFallbackEntriesForStorage(snapshot) {
+            encryptCalls += 1
+            "enc:v1:unexpected:$it"
+        }
+        assertEquals(true, restoredFromSnapshot["proxy_enabled"])
+        assertEquals("SOCKS5", restoredFromSnapshot["proxy_type"])
+        assertEquals("old.example", restoredFromSnapshot["proxy_host"])
+        assertEquals(1080, restoredFromSnapshot["proxy_port"])
+        assertEquals("alice", restoredFromSnapshot["proxy_user"])
+        assertEquals("enc:v1:local", restoredFromSnapshot["proxy_pass"])
+        assertEquals(0, encryptCalls)
+    }
+
+    @Test fun prepareNetworkFallbackEntriesEncryptsLegacyPlaintextAndDropsNulls() {
+        val entries = mapOf<String, Any?>(
+            "proxy_host" to "proxy.example",
+            "proxy_port" to 1080,
+            "proxy_user" to "alice",
+            "proxy_pass" to "plain-secret",
+            "stale_null" to null
+        )
+
+        val prepared = BackupSanitizationPolicy.prepareNetworkFallbackEntriesForStorage(entries) { "enc:v1:$it" }
+
+        assertEquals("proxy.example", prepared["proxy_host"])
+        assertEquals(1080, prepared["proxy_port"])
+        assertEquals("alice", prepared["proxy_user"])
+        assertEquals("enc:v1:plain-secret", prepared["proxy_pass"])
+        assertFalse(prepared.containsKey("stale_null"))
+    }
 }

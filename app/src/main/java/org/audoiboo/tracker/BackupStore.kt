@@ -79,6 +79,9 @@ object BackupStore {
 
     private suspend fun restoreWithRollback(context: Context, root: JSONObject) {
         val app = context.applicationContext
+        val networkFallbackSnapshot = BackupSanitizationPolicy.snapshotNetworkFallback(
+            app.getSharedPreferences("network_fallback", Context.MODE_PRIVATE).all
+        )
         val rollbackRaw = exportJsonFromRoom(app, includeSettings = true, includeBookmarks = true, includeStatistics = true)
         try {
             applyValidatedRoot(app, root)
@@ -87,6 +90,10 @@ object BackupStore {
             runCatching {
                 val rollbackRoot = validatedRoot(rollbackRaw)
                 applyValidatedRoot(app, rollbackRoot)
+            }
+            runCatching {
+                writeNetworkFallbackPrefs(app, networkFallbackSnapshot)
+                org.audoiboo.tracker.plugin.NetworkFallbackSettings.initialize(app)
             }
             throw restoreError
         }
@@ -168,22 +175,20 @@ object BackupStore {
     private fun restoreNetworkFallback(context: Context, incoming: JSONObject) {
         val prefs = context.getSharedPreferences("network_fallback", Context.MODE_PRIVATE)
         val merged = BackupSanitizationPolicy.mergeRestoredNetworkFallback(prefs.all, incoming)
-        val e = prefs.edit().clear()
-        merged.forEach { (k, v) ->
+        writeNetworkFallbackPrefs(context, merged)
+    }
+
+    private fun writeNetworkFallbackPrefs(context: Context, entries: Map<String, Any?>) {
+        val prepared = BackupSanitizationPolicy.prepareNetworkFallbackEntriesForStorage(entries, SecretCipher::encrypt)
+        val e = context.getSharedPreferences("network_fallback", Context.MODE_PRIVATE).edit().clear()
+        prepared.forEach { (k, v) ->
             when (v) {
                 is Boolean -> e.putBoolean(k, v)
                 is Int -> e.putInt(k, v)
                 is Long -> e.putLong(k, v)
                 is Float -> e.putFloat(k, v)
                 is Double -> e.putFloat(k, v.toFloat())
-                is String -> {
-                    val value = if (k == "proxy_pass") {
-                        BackupSanitizationPolicy.prepareProxyPasswordForStorage(v, SecretCipher::encrypt)
-                    } else {
-                        v
-                    }
-                    e.putString(k, value)
-                }
+                is String -> e.putString(k, v)
             }
         }
         e.commit()

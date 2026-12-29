@@ -9,6 +9,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import org.audoiboo.tracker.plugin.SourceMetadataBackupCodec
+import org.audoiboo.tracker.plugin.SourceMetadataDatabase
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -44,6 +46,7 @@ object BackupStore {
                 .getOrElse { prefsToJson(context, "player_library") }
         )
         runCatching { ManagedDownloadRoomStore.exportJson(app) }.getOrNull()?.let { root.put("downloads", it) }
+        runCatching { runBlocking(Dispatchers.IO) { exportSourceMetadataJson(app) } }.getOrNull()?.let { root.put("sourceMetadata", it) }
         if (includeBookmarks || includeStatistics) {
             runCatching { runBlocking(Dispatchers.IO) { PlayerExtrasRepository.exportJson(app) } }.getOrNull()?.let { root.put("roomPlayerExtras", it) }
         }
@@ -67,11 +70,15 @@ object BackupStore {
         root.put("roomPlayerState", PlayerStateStore.exportJson(app))
         root.put("playerLibrary", PlayerLibrary.exportBackupJson(app))
         root.put("downloads", ManagedDownloadRoomStore.exportJsonSuspend(app))
+        root.put("sourceMetadata", exportSourceMetadataJson(app))
         if (includeBookmarks || includeStatistics) root.put("roomPlayerExtras", PlayerExtrasRepository.exportJson(app))
         if (includeSettings) root.put("settings", PreferenceDataStore.exportJson(app))
         addSharedState(context, root, includeSettings, includeBookmarks)
         root.toString(2)
     }
+
+    private suspend fun exportSourceMetadataJson(context: Context): JSONObject =
+        SourceMetadataBackupCodec.encode(SourceMetadataDatabase.get(context).dao().snapshotSourceMetadata())
 
     fun importJson(context: Context, raw: String) {
         val root = validatedRoot(raw)
@@ -127,14 +134,17 @@ object BackupStore {
         val objectSections = arrayOf(
             "roomTags", "roomTrackPositions", "roomPlaybackResume", "roomPlayerState",
             "roomPlayerExtras", "settings", "playerLibrary", "playerSettings",
-            "audioEnhancement", "seriesAutomation", "storageAccess", "networkFallback", "bookmarks"
+            "audioEnhancement", "seriesAutomation", "storageAccess", "networkFallback", "bookmarks",
+            "sourceMetadata"
         )
         val arraySections = arrayOf("roomPlaybackQueue")
+        val sourceMetadataValid = !root.has("sourceMetadata") || root.isNull("sourceMetadata") ||
+            (root.optJSONObject("sourceMetadata")?.let { SourceMetadataBackupCodec.decode(it) != null } == true)
         val sectionsValid = objectSections.all { key ->
             !root.has(key) || root.isNull(key) || root.opt(key) is JSONObject
         } && arraySections.all { key ->
             !root.has(key) || root.isNull(key) || root.opt(key) is JSONArray
-        }
+        } && sourceMetadataValid
         BackupFormatPolicy.validate(
             format = format,
             hasTracker = root.has("tracker"),
@@ -161,6 +171,11 @@ object BackupStore {
         PlayerExtrasStore.refresh(context)
         root.optJSONObject("settings")?.let { PreferenceDataStore.restoreJson(context, it) }
         if (root.has("downloads")) ManagedDownloadRoomStore.restoreJsonSuspend(context, root.opt("downloads"))
+        root.optJSONObject("sourceMetadata")?.let { sourceMetadataJson ->
+            val snapshot = SourceMetadataBackupCodec.decode(sourceMetadataJson)
+                ?: throw IllegalArgumentException("Backup contains invalid section data")
+            SourceMetadataDatabase.get(context).dao().replaceSourceMetadata(snapshot)
+        }
         RoomCoverSync.enqueueAll(context)
     }
 

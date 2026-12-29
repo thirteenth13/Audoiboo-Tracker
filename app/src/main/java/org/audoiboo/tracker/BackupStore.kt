@@ -4,9 +4,11 @@ import android.content.Context
 import android.os.Environment
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -52,7 +54,7 @@ object BackupStore {
         return root.toString(2)
     }
 
-    suspend fun exportJsonFromRoom(context: Context, includeSettings: Boolean = true, includeBookmarks: Boolean = true, includeStatistics: Boolean = true): String {
+    suspend fun exportJsonFromRoom(context: Context, includeSettings: Boolean = true, includeBookmarks: Boolean = true, includeStatistics: Boolean = true): String = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         val root = JSONObject()
         root.put("format", BackupFormatPolicy.CURRENT_FORMAT)
@@ -64,11 +66,11 @@ object BackupStore {
         PlaybackStateRepository.exportResumeJson(app)?.let { root.put("roomPlaybackResume", it) }
         root.put("roomPlayerState", PlayerStateStore.exportJson(app))
         root.put("playerLibrary", PlayerLibrary.exportBackupJson(app))
-        root.put("downloads", ManagedDownloadRoomStore.exportJson(app))
+        root.put("downloads", ManagedDownloadRoomStore.exportJsonSuspend(app))
         if (includeBookmarks || includeStatistics) root.put("roomPlayerExtras", PlayerExtrasRepository.exportJson(app))
         if (includeSettings) root.put("settings", PreferenceDataStore.exportJson(app))
         addSharedState(context, root, includeSettings, includeBookmarks)
-        return root.toString(2)
+        root.toString(2)
     }
 
     fun importJson(context: Context, raw: String) {
@@ -78,7 +80,7 @@ object BackupStore {
         }
     }
 
-    suspend fun importJsonToRoom(context: Context, raw: String) {
+    suspend fun importJsonToRoom(context: Context, raw: String) = withContext(Dispatchers.IO) {
         val root = validatedRoot(raw)
         restoreWithRollback(context.applicationContext, root)
     }
@@ -93,13 +95,15 @@ object BackupStore {
             applyValidatedRoot(app, root)
             recoverAfterRestore(app)
         } catch (restoreError: Throwable) {
-            runCatching {
-                val rollbackRoot = validatedRoot(rollbackRaw)
-                applyValidatedRoot(app, rollbackRoot)
-            }
-            runCatching {
-                writeNetworkFallbackPrefs(app, networkFallbackSnapshot)
-                org.audoiboo.tracker.plugin.NetworkFallbackSettings.initialize(app)
+            withContext(NonCancellable) {
+                runCatching {
+                    val rollbackRoot = validatedRoot(rollbackRaw)
+                    applyValidatedRoot(app, rollbackRoot)
+                }
+                runCatching {
+                    writeNetworkFallbackPrefs(app, networkFallbackSnapshot)
+                    org.audoiboo.tracker.plugin.NetworkFallbackSettings.initialize(app)
+                }
             }
             throw restoreError
         }
@@ -156,7 +160,7 @@ object BackupStore {
         root.optJSONObject("roomPlayerExtras")?.let { PlayerExtrasRepository.restoreJson(context, it) }
         PlayerExtrasStore.refresh(context)
         root.optJSONObject("settings")?.let { PreferenceDataStore.restoreJson(context, it) }
-        if (root.has("downloads")) ManagedDownloadRoomStore.restoreJson(context, root.opt("downloads"))
+        if (root.has("downloads")) ManagedDownloadRoomStore.restoreJsonSuspend(context, root.opt("downloads"))
         RoomCoverSync.enqueueAll(context)
     }
 

@@ -9,8 +9,8 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
@@ -63,12 +63,17 @@ internal object WebDavSync {
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
-    fun upload(context: Context) {
-        runBlocking(Dispatchers.IO) { uploadFromRoom(context.applicationContext) }
+    suspend fun uploadSuspend(context: Context) {
+        uploadFromRoom(context.applicationContext)
     }
 
-    fun download(context: Context) {
-        runBlocking(Dispatchers.IO) { downloadIntoRoom(context.applicationContext) }
+    suspend fun downloadSuspend(context: Context) {
+        downloadIntoRoom(context.applicationContext)
+    }
+
+    internal fun classifyWorkerFailure(error: Throwable): String {
+        if (error is CancellationException) throw error
+        return if (error is WebDavConflictException) "failure" else "retry"
     }
 
     private suspend fun uploadFromRoom(context: Context) = withContext(Dispatchers.IO) {
@@ -137,12 +142,10 @@ internal class WebDavWorker(appContext: Context, params: WorkerParameters) : Cor
     override suspend fun doWork(): Result {
         if (!WebDavSync.enabled(applicationContext)) return Result.success()
         return try {
-            WebDavSync.upload(applicationContext)
+            WebDavSync.uploadSuspend(applicationContext)
             Result.success()
-        } catch (_: WebDavConflictException) {
-            Result.failure()
-        } catch (_: Throwable) {
-            Result.retry()
+        } catch (error: Throwable) {
+            if (WebDavSync.classifyWorkerFailure(error) == "failure") Result.failure() else Result.retry()
         }
     }
 }

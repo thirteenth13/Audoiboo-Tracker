@@ -2,7 +2,7 @@
   "operation": "seriesLookup",
   "series": {
     "title": "meta[property='og:title']@content || meta[name='twitter:title']@content || title || h1 || h2",
-    "titleRegex": "(?i)^(?:серия|цикл)?\\s*[:«\\\"“]?(.+?)[»\\\"”]?\\s*(?:[|—-]\\s*(?:полекниг|poleknig).*)?$",
+    "titleRegex": "(?iu)^(?:серия|цикл)?\\s*[:«\\\"“]?(.+?)[»\\\"”]?\\s*(?:[|—-]\\s*(?:полекниг|poleknig).*)?$",
     "followLink": "a[href*='/series/']@href",
     "books": {
       "item": "a[href*='/books/'], article:has(a[href*='/books/']), .book:has(a[href*='/books/']), [class*='book']:has(a[href*='/books/'])",

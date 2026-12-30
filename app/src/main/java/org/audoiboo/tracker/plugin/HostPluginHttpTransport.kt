@@ -20,10 +20,18 @@ import java.net.UnknownHostException
  * name-resolution failures, then an explicitly configured proxy for DNS/IP/route blocks. TLS is
  * never downgraded and target URLs keep their original host names.
  */
+data class PluginHttpBinaryResponse(
+    val statusCode: Int,
+    val finalUrl: String,
+    val body: ByteArray,
+    val headers: Map<String, List<String>> = emptyMap()
+)
+
 object HostPluginHttpTransport : PluginHttpTransport {
     private const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36"
     private const val DEFAULT_TIMEOUT_MS = 20_000
     private const val FANTLAB_TIMEOUT_MS = 6_000
+    private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
 
     @Volatile
     private var browserUserAgent: String? = null
@@ -32,13 +40,137 @@ object HostPluginHttpTransport : PluginHttpTransport {
         browserUserAgent = value?.trim()?.takeIf { it.isNotBlank() }
     }
 
-    override fun get(request: PluginHttpRequest, maxResponseBytes: Long): PluginHttpResponse {
-        val requestHost = runCatching { URI(request.url).host }.getOrNull().orEmpty()
+    override fun get(request: PluginHttpRequest, maxResponseBytes: Long): PluginHttpResponse =
+        executeSingleHop(
+            request = request,
+            maxResponseBytes = maxResponseBytes,
+            directMapper = { response, headers ->
+                PluginHttpResponse(
+                    statusCode = response.statusCode(),
+                    finalUrl = response.url().toString(),
+                    body = response.body(),
+                    headers = headers
+                )
+            },
+            dohFetcher = { req, maxBytes, ua, origin, cookies, timeout ->
+                DohHttpFallback.get(req, maxBytes, ua, origin, cookies, timeout)
+            },
+            proxyFetcher = { req, maxBytes, ua, origin, cookies, cfg, timeout ->
+                ProxyHttpFallback.get(req, maxBytes, ua, origin, cookies, cfg, timeout)
+            },
+            headersOf = { it.headers },
+            statusOf = { it.statusCode },
+            lengthOf = { it.body.length }
+        )
+
+    fun getBytes(request: PluginHttpRequest, maxResponseBytes: Long): PluginHttpBinaryResponse =
+        executeSingleHop(
+            request = request,
+            maxResponseBytes = maxResponseBytes,
+            directMapper = { response, headers ->
+                PluginHttpBinaryResponse(
+                    statusCode = response.statusCode(),
+                    finalUrl = response.url().toString(),
+                    body = response.bodyAsBytes(),
+                    headers = headers
+                )
+            },
+            dohFetcher = { req, maxBytes, ua, origin, cookies, timeout ->
+                DohHttpFallback.getBytes(req, maxBytes, ua, origin, cookies, timeout)
+            },
+            proxyFetcher = { req, maxBytes, ua, origin, cookies, cfg, timeout ->
+                ProxyHttpFallback.getBytes(req, maxBytes, ua, origin, cookies, cfg, timeout)
+            },
+            headersOf = { it.headers },
+            statusOf = { it.statusCode },
+            lengthOf = { it.body.size }
+        )
+
+    fun getWithRedirects(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        maxResponseBytes: Long = 8L * 1024L * 1024L,
+        maxRedirects: Int = 8
+    ): PluginHttpResponse = followRedirects(
+        startUrl = url,
+        headers = headers,
+        maxRedirects = maxRedirects,
+        fetch = { currentUrl, hopHeaders -> get(PluginHttpRequest(currentUrl, hopHeaders), maxResponseBytes) },
+        statusOf = { it.statusCode },
+        finalUrlOf = { it.finalUrl },
+        headersOf = { it.headers }
+    )
+
+    fun getBytesWithRedirects(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        maxResponseBytes: Long = 64L * 1024L * 1024L,
+        maxRedirects: Int = 8
+    ): PluginHttpBinaryResponse = followRedirects(
+        startUrl = url,
+        headers = headers,
+        maxRedirects = maxRedirects,
+        fetch = { currentUrl, hopHeaders -> getBytes(PluginHttpRequest(currentUrl, hopHeaders), maxResponseBytes) },
+        statusOf = { it.statusCode },
+        finalUrlOf = { it.finalUrl },
+        headersOf = { it.headers }
+    )
+
+    internal fun <T> followRedirects(
+        startUrl: String,
+        headers: Map<String, String>,
+        maxRedirects: Int,
+        fetch: (String, Map<String, String>) -> T,
+        statusOf: (T) -> Int,
+        finalUrlOf: (T) -> String,
+        headersOf: (T) -> Map<String, List<String>>
+    ): T {
+        var currentUrl = startUrl
+        var currentHeaders = headers
+        var redirects = 0
+        while (true) {
+            val response = fetch(currentUrl, currentHeaders)
+            if (statusOf(response) !in REDIRECT_CODES || redirects >= maxRedirects) {
+                return response
+            }
+            val location = headersOf(response).entries
+                .firstOrNull { it.key.equals("location", ignoreCase = true) }
+                ?.value
+                ?.firstOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: return response
+            val nextUrl = SafeUri.resolve(finalUrlOf(response), location) ?: return response
+            val nextUri = SafeUri.parse(nextUrl) ?: return response
+            if (nextUri.scheme?.lowercase() !in setOf("http", "https")) return response
+            val prevHost = SafeUri.parse(finalUrlOf(response))?.host?.lowercase()
+            val nextHost = nextUri.host?.lowercase()
+            if (prevHost != null && nextHost != null && prevHost != nextHost) {
+                currentHeaders = currentHeaders.filterKeys {
+                    !it.equals("Authorization", ignoreCase = true) && !it.equals("Cookie", ignoreCase = true)
+                }
+            }
+            currentUrl = nextUrl
+            redirects++
+        }
+    }
+
+    private fun <T> executeSingleHop(
+        request: PluginHttpRequest,
+        maxResponseBytes: Long,
+        directMapper: (Connection.Response, Map<String, List<String>>) -> T,
+        dohFetcher: (PluginHttpRequest, Long, String, String?, String?, Int) -> T,
+        proxyFetcher: (PluginHttpRequest, Long, String, String?, String?, NetworkProxyConfig, Int) -> T,
+        headersOf: (T) -> Map<String, List<String>>,
+        statusOf: (T) -> Int,
+        lengthOf: (T) -> Int
+    ): T {
+        val parsedUri = SafeUri.parse(request.url)
+        val requestHost = parsedUri?.host.orEmpty()
         val timeoutMs = requestTimeoutMs(request.url)
-        val origin = runCatching {
-            val uri = URI(request.url)
-            "${uri.scheme}://${uri.host}/"
-        }.getOrNull()
+        val origin = parsedUri?.let { uri ->
+            if (!uri.scheme.isNullOrBlank() && !uri.host.isNullOrBlank()) "${uri.scheme}://${uri.host}/" else null
+        }
         val cookies = runCatching { CookieManager.getInstance().getCookie(request.url) }
             .getOrNull()
             ?.trim()
@@ -67,7 +199,9 @@ object HostPluginHttpTransport : PluginHttpTransport {
                 }
             }
 
-            if (!origin.isNullOrBlank()) connection.referrer(origin)
+            if (!origin.isNullOrBlank() && request.headers.keys.none { it.equals("Referer", ignoreCase = true) }) {
+                connection.referrer(origin)
+            }
             if (!cookies.isNullOrBlank() && request.headers.keys.none { it.equals("Cookie", ignoreCase = true) }) {
                 connection.header("Cookie", cookies)
             }
@@ -87,12 +221,7 @@ object HostPluginHttpTransport : PluginHttpTransport {
         directResult.getOrNull()?.let { response ->
             val headers = response.multiHeaders().mapValues { (_, values) -> values.toList() }
             storeCookies(request.url, headers)
-            return PluginHttpResponse(
-                statusCode = response.statusCode(),
-                finalUrl = response.url().toString(),
-                body = response.body(),
-                headers = headers
-            )
+            return directMapper(response, headers)
         }
 
         val directError = directResult.exceptionOrNull() ?: error("Missing network error")
@@ -102,18 +231,11 @@ object HostPluginHttpTransport : PluginHttpTransport {
         if (shouldRetryWithDoh(directError)) {
             SeriesDiagnosticLog.w("NET RETRY doh host=$requestHost reason=${networkFailureName(directError)} url=${request.url}")
             val dohResult = runCatching {
-                DohHttpFallback.get(
-                    request = request,
-                    maxResponseBytes = maxResponseBytes,
-                    userAgent = userAgent,
-                    origin = origin,
-                    cookies = cookies,
-                    timeoutMs = timeoutMs
-                )
+                dohFetcher(request, maxResponseBytes, userAgent, origin, cookies, timeoutMs)
             }
             dohResult.getOrNull()?.let { fallback ->
-                storeCookies(request.url, fallback.headers)
-                SeriesDiagnosticLog.i("NET DOH GET ${request.url} -> ${fallback.statusCode}, ${fallback.body.length}b")
+                storeCookies(request.url, headersOf(fallback))
+                SeriesDiagnosticLog.i("NET DOH GET ${request.url} -> ${statusOf(fallback)}, ${lengthOf(fallback)}b")
                 return fallback
             }
             lastError = dohResult.exceptionOrNull() ?: lastError
@@ -125,17 +247,9 @@ object HostPluginHttpTransport : PluginHttpTransport {
                 "NET RETRY proxy type=${proxy.type.name} proxy=${proxy.host}:${proxy.port} " +
                     "target=$requestHost reason=${networkFailureName(lastError)}"
             )
-            val fallback = ProxyHttpFallback.get(
-                request = request,
-                maxResponseBytes = maxResponseBytes,
-                userAgent = userAgent,
-                origin = origin,
-                cookies = cookies,
-                config = proxy,
-                timeoutMs = timeoutMs
-            )
-            storeCookies(request.url, fallback.headers)
-            SeriesDiagnosticLog.i("NET PROXY GET ${request.url} -> ${fallback.statusCode}, ${fallback.body.length}b")
+            val fallback = proxyFetcher(request, maxResponseBytes, userAgent, origin, cookies, proxy, timeoutMs)
+            storeCookies(request.url, headersOf(fallback))
+            SeriesDiagnosticLog.i("NET PROXY GET ${request.url} -> ${statusOf(fallback)}, ${lengthOf(fallback)}b")
             return fallback
         }
 

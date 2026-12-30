@@ -2,7 +2,7 @@
   "operation": "seriesLookup",
   "series": {
     "title": "h1, h2, .book-title, .title",
-    "titleRegex": "(?i)^(?:серия|серія|серії)\\s*[«\"“]?(.+?)[»\"”]?\\s*$",
+    "titleRegex": "(?iu)^(?:серия|серія|серії)\\s*[«\"“]?(.+?)[»\"”]?\\s*$",
     "books": {
       "item": "a[href*='/art']",
       "title": "@text",

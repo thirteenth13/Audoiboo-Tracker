@@ -19,7 +19,7 @@ import org.audoiboo.tracker.plugin.SourceSeries
 
 /** Makes the existing Flibusta parsers visible to the common source-discovery pipeline. */
 class FlibustaSourcePlugin(
-    private val transport: FlibustaTransport = HttpUrlConnectionFlibustaTransport(),
+    private val transport: FlibustaTransport = HostPluginFlibustaTransport(),
 ) : SourcePlugin, SeriesSearchProvider, SeriesDiscoveryProvider, SeriesProvider, BookProvider {
 
     override val descriptor = SourceDescriptor(
@@ -75,7 +75,7 @@ class FlibustaSourcePlugin(
             ?: classicSiteSeriesTitle(document, response.finalUrl)
             ?: document.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotBlank() && !it.equals("Флибуста", ignoreCase = true) }
             ?: document.selectFirst("title")?.text()
-                ?.replace(Regex("\\s*[|—-]\\s*(?:Flibusta|Флибуста|Lib\\.ru).*$", RegexOption.IGNORE_CASE), "")
+                ?.replace(Regex("(?iu)\\s*[|—-]\\s*(?:Flibusta|Флибуста|Lib\\.ru).*$"), "")
                 ?.trim()?.takeIf(String::isNotBlank)
             ?: return null
         val matching = entries.filter { it.series?.trim().equals(seriesTitle, ignoreCase = true) }
@@ -97,7 +97,7 @@ class FlibustaSourcePlugin(
         if (FlibustaParserRegistry.forUrl(url)?.variant != FlibustaVariant.SITE ||
             !Regex("^/s/\\d+/?$").matches(pathOf(url))) return null
         return document.selectFirst("title")?.text()
-            ?.replace(Regex("\\s*[|—-]\\s*(?:Flibusta|Флибуста|Lib\\.ru).*$", RegexOption.IGNORE_CASE), "")
+            ?.replace(Regex("(?iu)\\s*[|—-]\\s*(?:Flibusta|Флибуста|Lib\\.ru).*$"), "")
             ?.trim()
             ?.takeIf { it.length >= 2 && !it.equals("Флибуста", ignoreCase = true) }
     }
@@ -105,13 +105,13 @@ class FlibustaSourcePlugin(
     private fun classicSiteSeriesTitle(document: org.jsoup.nodes.Document, url: String): String? {
         if (FlibustaParserRegistry.forUrl(url)?.variant != FlibustaVariant.SITE ||
             !Regex("^/s/\\d+/?$").matches(pathOf(url))) return null
-        val body = document.selectFirst("#main, #content, #bodyContent, main, .content") ?: document.body() ?: return null
+        val body = document.selectFirst("#main, #content, #bodyContent, main, .content") ?: document.body()
         val label = body.select("*").firstOrNull { element ->
             element.ownText().trim().equals("Тип серии:", ignoreCase = true)
         }
         val root = label?.parent() ?: body
         val text = root.text().replace(Regex("\\s+"), " ").trim()
-        return Regex("(.+?)\\s+Тип серии:", RegexOption.IGNORE_CASE).find(text)
+        return Regex("(?iu)(.+?)\\s+Тип серии:").find(text)
             ?.groupValues?.getOrNull(1)
             ?.substringAfterLast("Главная »")
             ?.substringAfterLast("Книги")
@@ -218,7 +218,8 @@ class FlibustaSourcePlugin(
             val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name())
             return when (variant) {
                 FlibustaVariant.SITE -> "https://${variant.host}/booksearch?ask=$encoded"
-                FlibustaVariant.ONE, FlibustaVariant.NAME -> "https://${variant.host}/search/?q=$encoded"
+                FlibustaVariant.ONE -> "https://${variant.host}/research/?ask=$encoded"
+                FlibustaVariant.NAME -> "https://${variant.host}/finder/?ask=$encoded"
             }
         }
 

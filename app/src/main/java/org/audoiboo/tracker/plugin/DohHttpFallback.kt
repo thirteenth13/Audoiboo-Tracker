@@ -53,7 +53,24 @@ internal object DohHttpFallback {
         cookies: String?,
         timeoutMs: Int
     ): PluginHttpResponse {
-        val boundedTimeout = timeoutMs.coerceIn(1_000, 20_000)
+        val binary = getBytes(request, maxResponseBytes, userAgent, origin, cookies, timeoutMs)
+        return PluginHttpResponse(
+            statusCode = binary.statusCode,
+            finalUrl = binary.finalUrl,
+            body = binary.body.toString(StandardCharsets.UTF_8),
+            headers = binary.headers
+        )
+    }
+
+    fun getBytes(
+        request: PluginHttpRequest,
+        maxResponseBytes: Long,
+        userAgent: String,
+        origin: String?,
+        cookies: String?,
+        timeoutMs: Int
+    ): PluginHttpBinaryResponse {
+        val boundedTimeout = timeoutMs.coerceIn(1_000, 45_000)
         val client = providerClient.newBuilder()
             .connectTimeout(boundedTimeout.toLong(), TimeUnit.MILLISECONDS)
             .readTimeout(boundedTimeout.toLong(), TimeUnit.MILLISECONDS)
@@ -76,12 +93,11 @@ internal object DohHttpFallback {
             val bytes = response.body?.byteStream()?.use { input ->
                 readLimited(input, maxResponseBytes)
             } ?: ByteArray(0)
-            val body = bytes.toString(StandardCharsets.UTF_8)
             val headers = response.headers.names().associateWith { name -> response.headers.values(name) }
-            return PluginHttpResponse(
+            return PluginHttpBinaryResponse(
                 statusCode = response.code,
                 finalUrl = response.request.url.toString(),
-                body = body,
+                body = bytes,
                 headers = headers
             )
         }

@@ -25,8 +25,8 @@ class DeclarativeSourcePlugin(
     )
 
     override fun supports(url: String): Boolean {
-        val host = runCatching { URI(url).host?.lowercase()?.trimEnd('.') }.getOrNull() ?: return false
-        return host in manifest.hosts
+        val host = SafeUri.parse(url)?.host?.lowercase()?.trimEnd('.') ?: return false
+        return host in manifest.hosts || host.removePrefix("www.") in manifest.hosts
     }
 
     override suspend fun resolveSeries(url: String): SourceSeries? {

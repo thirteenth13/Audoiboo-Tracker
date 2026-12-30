@@ -21,6 +21,24 @@ internal object ProxyHttpFallback {
         config: NetworkProxyConfig,
         timeoutMs: Int
     ): PluginHttpResponse {
+        val binary = getBytes(request, maxResponseBytes, userAgent, origin, cookies, config, timeoutMs)
+        return PluginHttpResponse(
+            statusCode = binary.statusCode,
+            finalUrl = binary.finalUrl,
+            body = binary.body.toString(StandardCharsets.UTF_8),
+            headers = binary.headers
+        )
+    }
+
+    fun getBytes(
+        request: PluginHttpRequest,
+        maxResponseBytes: Long,
+        userAgent: String,
+        origin: String?,
+        cookies: String?,
+        config: NetworkProxyConfig,
+        timeoutMs: Int
+    ): PluginHttpBinaryResponse {
         require(config.isUsable) { "Proxy fallback is not configured" }
 
         val proxyType = when (config.type) {
@@ -62,10 +80,10 @@ internal object ProxyHttpFallback {
 
         http.newCall(requestBuilder.build()).execute().use { response ->
             val bytes = response.body?.byteStream()?.use { input -> readLimited(input, maxResponseBytes) } ?: ByteArray(0)
-            return PluginHttpResponse(
+            return PluginHttpBinaryResponse(
                 statusCode = response.code,
                 finalUrl = response.request.url.toString(),
-                body = bytes.toString(StandardCharsets.UTF_8),
+                body = bytes,
                 headers = response.headers.names().associateWith { name -> response.headers.values(name) }
             )
         }

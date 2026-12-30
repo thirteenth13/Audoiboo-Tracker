@@ -167,13 +167,17 @@ object SourceIdentityMatcher {
             normalizedSeriesTitle.split(' ').filter { it.length > 1 }.forEach(::add)
             authors.flatMap { normalizeAuthor(it).split(' ') }.filter { it.length > 1 }.forEach(::add)
         }
-        tokens = tokens.filterNot { it in removable }
+        tokens = tokens.filterNot { it in removable || it in BOOK_NOISE_WORDS }
         return tokens.joinToString(" ")
-            .replace(Regex("\\b(книга|том|часть|частина|book|volume|vol|аудиокнига|аудиокниги|аудио|слушать|онлайн)\\b"), " ")
-            .replace(Regex("\\b\\d+(?:[.,]\\d+)?\\b"), " ")
+            .replace(Regex("(?<![\\p{L}\\p{N}_])\\d+(?:[.,]\\d+)?(?![\\p{L}\\p{N}_])"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
     }
+
+    private val BOOK_NOISE_WORDS = setOf(
+        "книга", "том", "часть", "частина", "book", "volume", "vol",
+        "аудиокнига", "аудиокниги", "аудио", "слушать", "онлайн"
+    )
 
     private fun scoreBook(incoming: SourceBook, candidate: CanonicalBookMatchInput): IdentityMatch<CanonicalBookMatchInput> {
         val evidence = mutableListOf<String>()
@@ -185,7 +189,7 @@ object SourceIdentityMatcher {
         val cleanedCandidate = normalizeBookForSeries(candidate.title, seriesTitle, candidate.authors)
         val cleanedSimilarity = tokenSimilarity(cleanedIncoming, cleanedCandidate)
         val numberKnown = incoming.seriesNumber != null && candidate.number != null
-        val numberAgrees = numberKnown && kotlin.math.abs(incoming.seriesNumber!! - candidate.number!!) < 0.01
+        val numberAgrees = numberKnown && kotlin.math.abs(incoming.seriesNumber - candidate.number) < 0.01
         val numberConflicts = numberKnown && !numberAgrees
         val decoratedExact = !numberConflicts && cleanedIncoming.isNotBlank() && cleanedIncoming == cleanedCandidate && incomingTitle != candidateTitle
         val titleSimilarity = max(rawSimilarity, cleanedSimilarity)

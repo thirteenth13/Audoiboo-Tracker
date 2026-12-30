@@ -1,26 +1,29 @@
 package org.audoiboo.tracker
 
+import org.audoiboo.tracker.plugin.HostPluginHttpTransport
+import org.audoiboo.tracker.plugin.SafeUri
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
-import java.net.URI
 
 internal object AudiobooSearchParser {
     private const val UA = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/140 Mobile Safari/537.36"
 
     fun fetch(url: String): List<FastBook> = runCatching {
-        val response = Jsoup.connect(url)
-            .userAgent(UA)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .header("Accept-Language", "ru-RU,ru;q=0.9,uk-UA;q=0.8,uk;q=0.7,en;q=0.5")
-            .timeout(12_000)
-            .followRedirects(true)
-            .execute()
-        parse(response.body(), response.url().toString())
+        val response = HostPluginHttpTransport.getWithRedirects(
+            url = url,
+            headers = mapOf(
+                "User-Agent" to UA,
+                "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language" to "ru-RU,ru;q=0.9,uk-UA;q=0.8,uk;q=0.7,en;q=0.5"
+            )
+        )
+        if (response.statusCode !in 200..299) return@runCatching emptyList()
+        parse(response.body, response.finalUrl)
     }.getOrDefault(emptyList())
 
     fun parse(html: String, baseUrl: String): List<FastBook> {
         val doc = Jsoup.parse(html, baseUrl)
-        val baseHost = runCatching { URI(baseUrl).host?.lowercase() }.getOrNull()
+        val baseHost = SafeUri.parse(baseUrl)?.host?.lowercase()
         val seen = linkedMapOf<String, FastBook>()
 
         val containers = doc.select(
@@ -60,14 +63,14 @@ internal object AudiobooSearchParser {
         )
         val author = authorAnchor?.text()?.trim()?.takeIf { it.isNotBlank() }
             ?: context?.text()?.let { text ->
-                Regex("(?i)(?:Автор|Автор книги)\\s*[:—-]\\s*([^|•\\n]+)")
+                Regex("(?iu)(?:Автор|Автор книги)\\s*[:—-]\\s*([^|•\\n]+)")
                     .find(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
             }
 
         val seriesAnchor = context?.selectFirst("a[href*=/xfsearch/cikl/]")
         val series = seriesAnchor?.text()?.trim()?.takeIf { it.isNotBlank() }
             ?: context?.text()?.let { text ->
-                Regex("(?i)Серия\\s*[:—-]\\s*([^|•\\n]+)")
+                Regex("(?iu)Серия\\s*[:—-]\\s*([^|•\\n]+)")
                     .find(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
             }
 
@@ -83,7 +86,7 @@ internal object AudiobooSearchParser {
     }
 
     private fun looksLikeBookUrl(url: String, baseHost: String?): Boolean {
-        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        val uri = SafeUri.parse(url) ?: return false
         val host = uri.host?.lowercase() ?: return false
         if (baseHost != null && host != baseHost && host != "www.$baseHost" && "www.$host" != baseHost) return false
         val path = uri.path.orEmpty()

@@ -1,7 +1,7 @@
 package org.audoiboo.tracker.plugin.flibusta
 
 class FlibustaDownloadResolver(
-    private val transport: FlibustaTransport = HttpUrlConnectionFlibustaTransport(),
+    private val transport: FlibustaTransport = HostPluginFlibustaTransport(),
     private val sleeper: FlibustaSleeper = FlibustaSleeper { Thread.sleep(it) },
     private val retryPolicy: FlibustaRetryPolicy = FlibustaRetryPolicy(),
     private val maxHtmlHops: Int = 3

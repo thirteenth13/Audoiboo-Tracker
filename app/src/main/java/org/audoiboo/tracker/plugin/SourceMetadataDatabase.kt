@@ -271,7 +271,7 @@ interface SourceMetadataDao {
         AuthorAliasEntity::class
     ],
     version = 3,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class SourceMetadataDatabase : RoomDatabase() {
     abstract fun dao(): SourceMetadataDao

@@ -268,7 +268,7 @@ interface LibraryDao {
         BrokenTrackEntity::class, SeriesResumeEntity::class, PlayerLibraryEntity::class
     ],
     version = 7,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class AudoibooDatabase : RoomDatabase() {
     abstract fun libraryDao(): LibraryDao

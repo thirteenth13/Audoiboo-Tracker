@@ -13,6 +13,7 @@ import android.os.Environment
 import android.os.IBinder
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -20,13 +21,12 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.CRC32
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
+import org.audoiboo.tracker.plugin.NetworkFallbackSettings
 
 class ManagedDownloadService : Service() {
     companion object {
@@ -54,7 +54,11 @@ class ManagedDownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, notification("Audoiboo Tracker", "Керування завантаженнями"))
-        val id = intent?.getStringExtra(EXTRA_ID) ?: return START_NOT_STICKY
+        val id = intent?.getStringExtra(EXTRA_ID)
+        if (id == null) {
+            maybeStopForeground()
+            return START_NOT_STICKY
+        }
         when (intent.action) {
             ACTION_PAUSE -> {
                 pauses.getOrPut(id) { AtomicBoolean(false) }.set(true)
@@ -67,11 +71,35 @@ class ManagedDownloadService : Service() {
                 maybeStopForeground()
             }
             ACTION_START, ACTION_RESUME -> {
-                val record = ManagedDownloads.get(this, id) ?: return START_NOT_STICKY
-                if (DownloadControlPolicy.canStart(record.state) && starts.request(id)) launchReserved(id)
+                val record = ManagedDownloads.get(this, id)
+                val canStart = record != null && DownloadControlPolicy.canStart(record.state)
+                if (DownloadServiceCommandPolicy.shouldStopWhenIdle(
+                        action = intent.action,
+                        hasId = true,
+                        hasRecord = record != null,
+                        canStart = canStart
+                    )
+                ) {
+                    maybeStopForeground()
+                    return START_NOT_STICKY
+                }
+                if (starts.request(id)) launchReserved(id)
+            }
+            else -> {
+                maybeStopForeground()
+                return START_NOT_STICKY
             }
         }
         return START_REDELIVER_INTENT
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        starts.clearQueued()
+        starts.activeIds().forEach { id ->
+            pauses.getOrPut(id) { AtomicBoolean(false) }.set(true)
+        }
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+        stopSelf(startId)
     }
 
     private fun launchReserved(id: String) {
@@ -115,7 +143,7 @@ class ManagedDownloadService : Service() {
 
     private fun maybeStopForeground() {
         if (running.isEmpty() && starts.activeCount() == 0 && starts.queuedCount() == 0) {
-            stopForeground(STOP_FOREGROUND_DETACH)
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
             stopSelf()
         }
     }
@@ -136,7 +164,6 @@ class ManagedDownloadService : Service() {
             update(record)
         }
 
-        var conn: HttpURLConnection? = null
         try {
             ensureRunning(id)
             if (DownloadStagingPolicy.isComplete(existing, record.total)) {
@@ -144,47 +171,46 @@ class ManagedDownloadService : Service() {
                 return
             }
 
-            conn = (URL(record.archiveUrl).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 20_000
-                readTimeout = 30_000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome Mobile Safari/537.36")
-                setRequestProperty("Referer", record.bookUrl)
-                if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
-            }
-            conn.connect()
-            ensureRunning(id)
-            val code = conn.responseCode
-            if (code !in 200..299) error("HTTP $code")
-            val contentRange = conn.getHeaderField("Content-Range")
-            val append = DownloadResumePolicy.canAppend(existing, code, contentRange)
-            if (existing > 0 && !append) {
-                part.delete()
-                existing = 0L
-            }
-            val startAt = if (append) existing else 0L
-            val contentLength = conn.contentLengthLong
-            val total = DownloadResumePolicy.expectedTotal(startAt, contentLength, contentRange)
-            record = record.copy(state = ManagedDownloadState.DOWNLOADING, downloaded = startAt, total = total, error = null)
-            update(record)
+            DownloadHttpClient.openStream(
+                url = record.archiveUrl,
+                referer = record.bookUrl,
+                rangeStart = existing,
+                proxyConfig = NetworkFallbackSettings.current(this)
+            ).use { response ->
+                ensureRunning(id)
+                val code = response.code
+                if (code !in 200..299) error("HTTP $code")
+                val contentRange = response.header("Content-Range")
+                val append = DownloadResumePolicy.canAppend(existing, code, contentRange)
+                if (existing > 0 && !append) {
+                    part.delete()
+                    existing = 0L
+                }
+                val startAt = if (append) existing else 0L
+                val body = response.body ?: error("Порожня відповідь сервера")
+                val contentLength = body.contentLength()
+                val total = DownloadResumePolicy.expectedTotal(startAt, contentLength, contentRange)
+                record = record.copy(state = ManagedDownloadState.DOWNLOADING, downloaded = startAt, total = total, error = null)
+                update(record)
 
-            BufferedInputStream(conn.inputStream).use { input ->
-                FileOutputStream(part, append).use { output ->
-                    val buffer = ByteArray(128 * 1024)
-                    var downloaded = startAt
-                    var lastSaved = downloaded
-                    while (true) {
-                        ensureRunning(id)
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        if (downloaded - lastSaved >= 512 * 1024) {
-                            lastSaved = downloaded
-                            update(record.copy(state = ManagedDownloadState.DOWNLOADING, downloaded = downloaded, total = total))
+                BufferedInputStream(body.byteStream()).use { input ->
+                    FileOutputStream(part, append).use { output ->
+                        val buffer = ByteArray(128 * 1024)
+                        var downloaded = startAt
+                        var lastSaved = downloaded
+                        while (true) {
+                            ensureRunning(id)
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            if (downloaded - lastSaved >= 512 * 1024) {
+                                lastSaved = downloaded
+                                update(record.copy(state = ManagedDownloadState.DOWNLOADING, downloaded = downloaded, total = total))
+                            }
                         }
+                        record = record.copy(downloaded = downloaded, total = total)
                     }
-                    record = record.copy(downloaded = downloaded, total = total)
                 }
             }
 
@@ -214,8 +240,6 @@ class ManagedDownloadService : Service() {
                 ))
                 DownloadScheduler.enqueue(this, id, delayedRetry = true)
             }
-        } finally {
-            conn?.disconnect()
         }
     }
 

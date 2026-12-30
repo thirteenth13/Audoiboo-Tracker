@@ -30,7 +30,14 @@ internal object WebDavSync {
 
     fun url(context: Context) = prefs(context).getString(URL_KEY, "").orEmpty()
     fun user(context: Context) = prefs(context).getString(USER_KEY, "").orEmpty()
-    fun password(context: Context) = prefs(context).getString(PASS_KEY, "").orEmpty()
+    fun password(context: Context): String {
+        val p = prefs(context)
+        val result = SecretCipher.decryptWithMigrationFlag(p.getString(PASS_KEY, null))
+        if (result.needsMigration) {
+            runCatching { p.edit().putString(PASS_KEY, SecretCipher.encrypt(result.value)).apply() }
+        }
+        return result.value
+    }
     fun enabled(context: Context) = prefs(context).getBoolean(ENABLED, false)
 
     fun save(context: Context, url: String, user: String, pass: String, enabled: Boolean) {
@@ -38,7 +45,7 @@ internal object WebDavSync {
         val normalizedUrl = url.trim()
         val changedEndpoint = p.getString(URL_KEY, "").orEmpty() != normalizedUrl || p.getString(USER_KEY, "").orEmpty() != user.trim()
         val edit = p.edit()
-            .putString(URL_KEY, normalizedUrl).putString(USER_KEY, user.trim()).putString(PASS_KEY, pass)
+            .putString(URL_KEY, normalizedUrl).putString(USER_KEY, user.trim()).putString(PASS_KEY, SecretCipher.encrypt(pass))
             .putBoolean(ENABLED, enabled)
         if (changedEndpoint) edit.remove(ETAG_KEY)
         edit.apply()

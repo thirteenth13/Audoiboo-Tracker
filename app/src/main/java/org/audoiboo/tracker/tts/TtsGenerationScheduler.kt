@@ -6,7 +6,6 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
@@ -199,7 +198,8 @@ internal class TtsGenerationWorker(appContext: Context, params: WorkerParameters
             .setProgress(totalChunks.coerceAtLeast(0), bounded, !hasProgress)
             .addAction(android.R.drawable.ic_media_pause, "Пауза", TtsPauseReceiver.pendingIntent(applicationContext, sessionId)).build()
         val id = TtsStableId.notificationId(sessionId)
-        return if (Build.VERSION.SDK_INT >= 35) ForegroundInfo(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING) else ForegroundInfo(id, notification)
+        val type = TtsForegroundTypePolicy.foregroundServiceType(Build.VERSION.SDK_INT)
+        return if (type != TtsForegroundTypePolicy.TYPE_NONE) ForegroundInfo(id, notification, type) else ForegroundInfo(id, notification)
     }
 
     private fun createChannel() {

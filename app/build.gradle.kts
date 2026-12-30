@@ -63,6 +63,11 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    lint {
+        baseline = file("lint-baseline.xml")
+        abortOnError = true
+    }
 }
 
 ksp {
@@ -87,8 +92,8 @@ dependencies {
     implementation(libs.guava)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.jsoup)
-    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.8")
-    implementation("org.apache.commons:commons-compress:1.28.0")
+    implementation(libs.sherpa.onnx)
+    implementation(libs.commons.compress)
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
@@ -99,6 +104,6 @@ dependencies {
     implementation(libs.androidx.paging.compose)
 
     testImplementation(libs.junit)
-    testImplementation("org.json:json:20250517")
+    testImplementation(libs.org.json)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

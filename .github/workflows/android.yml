@@ -33,8 +33,7 @@ jobs:
           gradle-version: "9.5.0"
       - name: Unit tests
         run: gradle :app:testDebugUnitTest --stacktrace
-      - name: Android lint (report legacy debt)
-        continue-on-error: true
+      - name: Android lint
         run: gradle :app:lintDebug --stacktrace
       - name: Build PR debug APK
         if: github.event_name == 'pull_request'

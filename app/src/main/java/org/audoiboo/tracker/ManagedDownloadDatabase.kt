@@ -64,7 +64,7 @@ internal interface ManagedDownloadDao {
     suspend fun prune()
 }
 
-@Database(entities = [ManagedDownloadEntity::class], version = 1, exportSchema = false)
+@Database(entities = [ManagedDownloadEntity::class], version = 1, exportSchema = true)
 internal abstract class ManagedDownloadDatabase : RoomDatabase() {
     abstract fun dao(): ManagedDownloadDao
 

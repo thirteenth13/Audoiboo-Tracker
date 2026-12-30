@@ -17,7 +17,16 @@ import androidx.media3.session.MediaSession
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
-import org.json.JSONArray
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal data class PlayerLibraryItem(
@@ -33,34 +42,147 @@ internal object PlayerLibrary {
     private const val PREFS = "player_library"
     private const val KEY = "items"
 
-    @Synchronized
-    fun register(context: Context, uri: Uri, name: String, relativePath: String, bookTitle: String? = null, series: String? = null, author: String? = null) {
-        val items = all(context).toMutableList()
-        val item = PlayerLibraryItem(uri.toString(), name, relativePath, bookTitle, series, author)
-        val index = items.indexOfFirst { it.uri == item.uri }
-        if (index >= 0) items[index] = item else items.add(item)
-        save(context, items)
+    // Dispatchers.IO.limitedParallelism(1) preserves FIFO launch order up to writeMutex.lock(),
+    // while writeMutex enforces strict mutual exclusion across Room suspending calls.
+    private val writeDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val writeScope = CoroutineScope(SupervisorJob() + writeDispatcher)
+    private val observeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val writeMutex = Mutex()
+    private val state = MutableStateFlow<List<PlayerLibraryItem>>(emptyList())
+    private val initLock = Any()
+    private val stateLock = Any()
+    @Volatile private var initialized = false
+    private var migrationDone = false
+    private var inFlightWrites = 0
+
+    fun observe(): StateFlow<List<PlayerLibraryItem>> = state.asStateFlow()
+
+    fun initialize(context: Context) {
+        if (initialized) return
+        synchronized(initLock) {
+            if (initialized) return
+            initialized = true
+        }
+        val app = context.applicationContext
+        writeScope.launch {
+            runCatching {
+                writeMutex.withLock {
+                    ensureMigratedLocked(app)
+                    val initial = AudoibooDatabase.get(app).libraryDao().playerLibrary().map { it.toLibraryItem() }
+                    synchronized(stateLock) {
+                        if (inFlightWrites == 0) state.value = initial
+                    }
+                }
+            }
+            observeScope.launch {
+                AudoibooDatabase.get(app).libraryDao().observePlayerLibrary().collect { rows ->
+                    val mapped = rows.map { it.toLibraryItem() }
+                    synchronized(stateLock) {
+                        if (inFlightWrites == 0 && !writeMutex.isLocked) state.value = mapped
+                    }
+                }
+            }
+        }
     }
 
-    @Synchronized
-    fun replaceAll(context: Context, items: List<PlayerLibraryItem>) = save(context, items.distinctBy { it.uri })
+    fun register(context: Context, uri: Uri, name: String, relativePath: String, bookTitle: String? = null, series: String? = null, author: String? = null) {
+        val uriText = uri.toString().trim()
+        if (uriText.isBlank()) return
+        initialize(context)
+        val item = PlayerLibraryItem(uriText, name, relativePath, bookTitle, series, author)
+        synchronized(stateLock) {
+            val current = state.value.toMutableList()
+            val index = current.indexOfFirst { it.uri == item.uri }
+            if (index >= 0) current[index] = item else current.add(item)
+            state.value = current
+            inFlightWrites++
+        }
+        val app = context.applicationContext
+        writeScope.launch {
+            writeMutex.withLock {
+                try {
+                    runCatching {
+                        ensureMigratedLocked(app)
+                        AudoibooDatabase.get(app).libraryDao().upsertPlayerLibraryItem(item.toEntity())
+                    }
+                } finally {
+                    onWriteFinishedLocked(app)
+                }
+            }
+        }
+    }
+
+    fun replaceAll(context: Context, items: List<PlayerLibraryItem>) {
+        initialize(context)
+        val clean = deduplicate(items)
+        synchronized(stateLock) {
+            state.value = clean
+            inFlightWrites++
+        }
+        val app = context.applicationContext
+        writeScope.launch {
+            writeMutex.withLock {
+                try {
+                    runCatching {
+                        ensureMigratedLocked(app)
+                        AudoibooDatabase.get(app).libraryDao().replacePlayerLibrary(clean.map { it.toEntity() })
+                    }
+                } finally {
+                    onWriteFinishedLocked(app)
+                }
+            }
+        }
+    }
+
+    suspend fun replaceAllFromRoom(context: Context, items: List<PlayerLibraryItem>) {
+        val app = context.applicationContext
+        initialize(app)
+        val clean = deduplicate(items)
+        val entities = clean.map { it.toEntity() }
+        withContext(writeDispatcher) {
+            writeMutex.withLock {
+                val dao = AudoibooDatabase.get(app).libraryDao()
+                dao.replacePlayerLibrary(entities)
+                app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY).commit()
+                migrationDone = true
+                val refreshed = dao.playerLibrary().map { it.toLibraryItem() }
+                synchronized(stateLock) {
+                    state.value = refreshed
+                }
+            }
+        }
+    }
+
+    suspend fun exportBackupJson(context: Context): JSONObject {
+        val app = context.applicationContext
+        initialize(app)
+        return withContext(writeDispatcher) {
+            writeMutex.withLock {
+                ensureMigratedLocked(app)
+                val rows = AudoibooDatabase.get(app).libraryDao().playerLibrary()
+                PlayerLibraryMigrationPolicy.toBackupJson(rows.map { it.toLibraryItem() })
+            }
+        }
+    }
 
     fun all(context: Context): List<PlayerLibraryItem> {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).map { i ->
-                val o = arr.getJSONObject(i)
-                PlayerLibraryItem(
-                    uri = o.optString("uri"),
-                    name = o.optString("name"),
-                    relativePath = o.optString("relativePath"),
-                    bookTitle = o.optString("bookTitle").takeIf { it.isNotBlank() && it != "null" },
-                    series = o.optString("series").takeIf { it.isNotBlank() && it != "null" },
-                    author = o.optString("author").takeIf { it.isNotBlank() && it != "null" }
-                )
-            }.filter { it.uri.isNotBlank() }
-        } catch (_: Exception) { emptyList() }
+        initialize(context)
+        return state.value
+    }
+
+    suspend fun allFromRoom(context: Context): List<PlayerLibraryItem> {
+        val app = context.applicationContext
+        initialize(app)
+        return withContext(writeDispatcher) {
+            writeMutex.withLock {
+                ensureMigratedLocked(app)
+                val rows = AudoibooDatabase.get(app).libraryDao().playerLibrary().map { it.toLibraryItem() }
+                synchronized(stateLock) {
+                    if (inFlightWrites == 0) state.value = rows
+                }
+                rows
+            }
+        }
     }
 
     fun forPath(context: Context, relativeDir: String?): List<PlayerLibraryItem> {
@@ -68,14 +190,74 @@ internal object PlayerLibrary {
         return if (relativeDir.isNullOrBlank()) all else all.filter { it.relativePath.contains(relativeDir, ignoreCase = true) }
     }
 
-    private fun save(context: Context, items: List<PlayerLibraryItem>) {
-        val arr = JSONArray()
-        items.takeLast(5000).forEach { r ->
-            arr.put(JSONObject().put("uri", r.uri).put("name", r.name).put("relativePath", r.relativePath)
-                .put("bookTitle", r.bookTitle).put("series", r.series).put("author", r.author))
-        }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply()
+    suspend fun forPathFromRoom(context: Context, relativeDir: String?): List<PlayerLibraryItem> {
+        val all = allFromRoom(context)
+        return if (relativeDir.isNullOrBlank()) all else all.filter { it.relativePath.contains(relativeDir, ignoreCase = true) }
     }
+
+    private suspend fun ensureMigratedLocked(app: Context) {
+        if (migrationDone) return
+        val dao = AudoibooDatabase.get(app).libraryDao()
+        var roomRows = dao.playerLibrary()
+        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY, null)
+        val rawWasPresent = raw != null
+        var parsedCount = 0
+        if (roomRows.isEmpty() && rawWasPresent) {
+            val migrated = PlayerLibraryMigrationPolicy.parseLegacyJson(raw)
+            parsedCount = migrated.size
+            if (migrated.isNotEmpty()) {
+                dao.upsertPlayerLibraryItems(migrated.map { it.toEntity() })
+                roomRows = dao.playerLibrary()
+            }
+        }
+        if (PlayerLibraryMigrationPolicy.shouldClearLegacyPrefs(roomRows.size, parsedCount, rawWasPresent)) {
+            prefs.edit().remove(KEY).apply()
+        }
+        migrationDone = true
+    }
+
+    private suspend fun onWriteFinishedLocked(app: Context) {
+        val shouldSync = synchronized(stateLock) {
+            inFlightWrites = (inFlightWrites - 1).coerceAtLeast(0)
+            inFlightWrites == 0
+        }
+        if (shouldSync) {
+            runCatching {
+                val rows = AudoibooDatabase.get(app).libraryDao().playerLibrary().map { it.toLibraryItem() }
+                synchronized(stateLock) {
+                    if (inFlightWrites == 0) state.value = rows
+                }
+            }
+        }
+    }
+
+    private fun deduplicate(items: List<PlayerLibraryItem>): List<PlayerLibraryItem> {
+        val byUri = LinkedHashMap<String, PlayerLibraryItem>(items.size)
+        items.forEach { item ->
+            val uri = item.uri.trim()
+            if (uri.isNotBlank()) byUri[uri] = if (uri == item.uri) item else item.copy(uri = uri)
+        }
+        return byUri.values.toList()
+    }
+
+    private fun PlayerLibraryItem.toEntity(): PlayerLibraryEntity = PlayerLibraryEntity(
+        uri = uri,
+        name = name,
+        relativePath = relativePath,
+        bookTitle = bookTitle,
+        series = series,
+        author = author
+    )
+
+    private fun PlayerLibraryEntity.toLibraryItem(): PlayerLibraryItem = PlayerLibraryItem(
+        uri = uri,
+        name = name,
+        relativePath = relativePath,
+        bookTitle = bookTitle,
+        series = series,
+        author = author
+    )
 }
 
 class PlaybackService : MediaLibraryService() {

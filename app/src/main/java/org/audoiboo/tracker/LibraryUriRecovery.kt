@@ -18,7 +18,7 @@ internal data class LibraryUriRecoveryResult(
 internal object LibraryUriRecovery {
     suspend fun recover(context: Context): LibraryUriRecoveryResult = withContext(Dispatchers.IO) {
         val app = context.applicationContext
-        val current = PlayerLibrary.all(app)
+        val current = PlayerLibrary.allFromRoom(app)
         if (current.isEmpty()) return@withContext LibraryUriRecoveryResult(0, 0, 0)
 
         var rebound = 0

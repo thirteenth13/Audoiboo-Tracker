@@ -13,6 +13,9 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -81,14 +84,20 @@ internal abstract class ManagedDownloadDatabase : RoomDatabase() {
 internal object ManagedDownloadRoomStore {
     private const val LEGACY_PREFS = "managed_downloads"
     private const val LEGACY_KEY = "items"
+    private val initMutex = Mutex()
     @Volatile private var initialized = false
 
     fun initialize(context: Context) {
         if (initialized) return
-        synchronized(this) {
+        val app = context.applicationContext
+        runBlocking(Dispatchers.IO) { ensureInitializedSuspend(app) }
+    }
+
+    private suspend fun ensureInitializedSuspend(app: Context) {
+        if (initialized) return
+        initMutex.withLock {
             if (initialized) return
-            val app = context.applicationContext
-            runBlocking(Dispatchers.IO) { migrateLegacy(app) }
+            migrateLegacy(app)
             initialized = true
         }
     }
@@ -116,6 +125,12 @@ internal object ManagedDownloadRoomStore {
         list(context).forEach { record -> out.put(record.toBackupJson()) }
     }
 
+    suspend fun exportJsonSuspend(context: Context): JSONArray = withDaoSuspend(context) { dao ->
+        JSONArray().also { out ->
+            dao.all().forEach { entity -> out.put(entity.toRecord().toBackupJson()) }
+        }
+    }
+
     fun isValidBackupPayload(value: Any?): Boolean {
         val raw = when (value) {
             is JSONArray -> value
@@ -126,23 +141,47 @@ internal object ManagedDownloadRoomStore {
     }
 
     fun restoreJson(context: Context, value: Any?) {
-        val raw = when (value) {
-            is JSONArray -> value
-            is String -> runCatching { JSONArray(value) }.getOrNull()
-            else -> null
-        } ?: throw IllegalArgumentException("Backup downloads data is invalid")
-        val records = parseCompleteArray(raw)
-            ?: throw IllegalArgumentException("Backup downloads data contains invalid records")
+        val records = parseBackupRecords(value)
         withDao(context) { dao ->
             dao.clear()
             if (records.isNotEmpty()) dao.upsertAll(records.take(200).map { it.toEntity() })
         }
     }
 
+    suspend fun restoreJsonSuspend(context: Context, value: Any?) {
+        val app = context.applicationContext
+        withContext(Dispatchers.IO) {
+            val records = parseBackupRecords(value)
+            ensureInitializedSuspend(app)
+            val dao = ManagedDownloadDatabase.get(app).dao()
+            dao.clear()
+            if (records.isNotEmpty()) dao.upsertAll(records.take(200).map { it.toEntity() })
+        }
+    }
+
+    private fun parseBackupRecords(value: Any?): List<ManagedDownloadRecord> {
+        val raw = when (value) {
+            is JSONArray -> value
+            is String -> runCatching { JSONArray(value) }.getOrNull()
+            else -> null
+        } ?: throw IllegalArgumentException("Backup downloads data is invalid")
+        return parseCompleteArray(raw)
+            ?: throw IllegalArgumentException("Backup downloads data contains invalid records")
+    }
+
     private fun <T> withDao(context: Context, block: suspend (ManagedDownloadDao) -> T): T {
         initialize(context)
         val dao = ManagedDownloadDatabase.get(context.applicationContext).dao()
         return runBlocking(Dispatchers.IO) { block(dao) }
+    }
+
+    private suspend fun <T> withDaoSuspend(context: Context, block: suspend (ManagedDownloadDao) -> T): T {
+        val app = context.applicationContext
+        return withContext(Dispatchers.IO) {
+            ensureInitializedSuspend(app)
+            val dao = ManagedDownloadDatabase.get(app).dao()
+            block(dao)
+        }
     }
 
     private suspend fun migrateLegacy(context: Context) {

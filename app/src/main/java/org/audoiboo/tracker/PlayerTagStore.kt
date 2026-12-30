@@ -34,7 +34,7 @@ internal object PlayerTagStore {
 
     suspend fun refresh(context: Context) {
         val app = context.applicationContext
-        val dirs = PlayerLibrary.all(app).map { RoomTagSync.normalizeDir(it.relativePath) }.distinct()
+        val dirs = PlayerLibrary.allFromRoom(app).map { RoomTagSync.normalizeDir(it.relativePath) }.distinct()
         state.value = RoomTagSync.tagsForDirs(app, dirs)
             .mapKeys { (dir, _) -> RoomTagSync.normalizeDir(dir) }
     }

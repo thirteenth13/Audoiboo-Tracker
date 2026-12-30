@@ -129,6 +129,9 @@ interface SourceMetadataDao {
     @Query("UPDATE source_installations SET enabled=:enabled, updatedAt=:updatedAt WHERE sourceId=:sourceId")
     suspend fun setEnabled(sourceId: String, enabled: Boolean, updatedAt: Long = System.currentTimeMillis())
 
+    @Query("SELECT * FROM series_sources ORDER BY canonicalSeriesId, sourceId")
+    suspend fun allSeriesSources(): List<SeriesSourceEntity>
+
     @Query("SELECT * FROM series_sources WHERE canonicalSeriesId=:seriesId ORDER BY sourceId")
     suspend fun seriesSources(seriesId: String): List<SeriesSourceEntity>
 
@@ -140,6 +143,12 @@ interface SourceMetadataDao {
 
     @Upsert
     suspend fun upsertSeriesSource(value: SeriesSourceEntity)
+
+    @Upsert
+    suspend fun upsertSeriesSources(values: List<SeriesSourceEntity>)
+
+    @Query("DELETE FROM series_sources")
+    suspend fun clearSeriesSources()
 
     @Query("SELECT * FROM book_sources ORDER BY sourceId, remoteKey")
     suspend fun allBookSources(): List<BookSourceEntity>
@@ -159,11 +168,20 @@ interface SourceMetadataDao {
     @Upsert
     suspend fun upsertBookSource(value: BookSourceEntity)
 
+    @Upsert
+    suspend fun upsertBookSources(values: List<BookSourceEntity>)
+
+    @Query("DELETE FROM book_sources")
+    suspend fun clearBookSources()
+
     @Query("SELECT * FROM source_availability WHERE bookSourceKey=:bookSourceKey ORDER BY type")
     suspend fun availability(bookSourceKey: String): List<SourceAvailabilityEntity>
 
     @Upsert
     suspend fun upsertAvailability(value: SourceAvailabilityEntity)
+
+    @Query("SELECT * FROM series_match_decisions ORDER BY canonicalSeriesId, sourceId, remoteKey")
+    suspend fun allSeriesMatchDecisions(): List<SeriesMatchDecisionEntity>
 
     @Query("SELECT * FROM series_match_decisions WHERE canonicalSeriesId=:seriesId AND sourceId=:sourceId AND remoteKey=:remoteKey LIMIT 1")
     suspend fun matchDecision(seriesId: String, sourceId: String, remoteKey: String): SeriesMatchDecisionEntity?
@@ -177,8 +195,17 @@ interface SourceMetadataDao {
     @Upsert
     suspend fun upsertMatchDecision(value: SeriesMatchDecisionEntity)
 
+    @Upsert
+    suspend fun upsertMatchDecisions(values: List<SeriesMatchDecisionEntity>)
+
     @Query("DELETE FROM series_match_decisions WHERE canonicalSeriesId=:seriesId AND sourceId=:sourceId AND remoteKey=:remoteKey")
     suspend fun clearMatchDecision(seriesId: String, sourceId: String, remoteKey: String)
+
+    @Query("DELETE FROM series_match_decisions")
+    suspend fun clearSeriesMatchDecisions()
+
+    @Query("SELECT * FROM book_match_decisions ORDER BY canonicalSeriesId, sourceId, remoteKey")
+    suspend fun allBookMatchDecisions(): List<BookMatchDecisionEntity>
 
     @Query("SELECT * FROM book_match_decisions WHERE canonicalSeriesId=:seriesId AND decision='REVIEW_PENDING' ORDER BY decidedAt DESC")
     suspend fun pendingBookMatchDecisions(seriesId: String): List<BookMatchDecisionEntity>
@@ -189,8 +216,34 @@ interface SourceMetadataDao {
     @Upsert
     suspend fun upsertBookMatchDecision(value: BookMatchDecisionEntity)
 
+    @Upsert
+    suspend fun upsertBookMatchDecisions(values: List<BookMatchDecisionEntity>)
+
     @Query("DELETE FROM book_match_decisions WHERE canonicalSeriesId=:seriesId AND sourceId=:sourceId AND remoteKey=:remoteKey")
     suspend fun clearBookMatchDecision(seriesId: String, sourceId: String, remoteKey: String)
+
+    @Query("DELETE FROM book_match_decisions")
+    suspend fun clearBookMatchDecisions()
+
+    @Transaction
+    suspend fun snapshotSourceMetadata(): SourceMetadataSnapshot = SourceMetadataSnapshot(
+        seriesSources = allSeriesSources(),
+        bookSources = allBookSources(),
+        seriesMatchDecisions = allSeriesMatchDecisions(),
+        bookMatchDecisions = allBookMatchDecisions()
+    )
+
+    @Transaction
+    suspend fun replaceSourceMetadata(snapshot: SourceMetadataSnapshot) {
+        clearSeriesSources()
+        clearBookSources()
+        clearSeriesMatchDecisions()
+        clearBookMatchDecisions()
+        if (snapshot.seriesSources.isNotEmpty()) upsertSeriesSources(snapshot.seriesSources)
+        if (snapshot.bookSources.isNotEmpty()) upsertBookSources(snapshot.bookSources)
+        if (snapshot.seriesMatchDecisions.isNotEmpty()) upsertMatchDecisions(snapshot.seriesMatchDecisions)
+        if (snapshot.bookMatchDecisions.isNotEmpty()) upsertBookMatchDecisions(snapshot.bookMatchDecisions)
+    }
 
     @Transaction
     suspend fun registerPlugin(descriptor: SourceDescriptor, enabled: Boolean = true) {
@@ -218,7 +271,7 @@ interface SourceMetadataDao {
         AuthorAliasEntity::class
     ],
     version = 3,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class SourceMetadataDatabase : RoomDatabase() {
     abstract fun dao(): SourceMetadataDao

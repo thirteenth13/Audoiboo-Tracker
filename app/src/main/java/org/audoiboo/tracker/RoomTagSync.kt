@@ -33,7 +33,7 @@ internal object RoomTagSync {
         true
     }
 
-    private fun playerBooks(context: Context): Map<String, PlayerLibraryItem?> = PlayerLibrary.all(context)
+    private suspend fun playerBooks(context: Context): Map<String, PlayerLibraryItem?> = PlayerLibrary.allFromRoom(context)
         .groupBy { normalizeDir(it.relativePath) }
         .mapValues { (_, tracks) -> tracks.firstOrNull() }
 

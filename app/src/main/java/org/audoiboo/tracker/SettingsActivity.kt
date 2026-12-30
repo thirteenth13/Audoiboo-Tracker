@@ -16,6 +16,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 object AppPrefs {
     private fun value(context: Context): ModernSettings = AppSettingsStore.current(context)
@@ -107,13 +111,52 @@ private fun SettingsScreen(activity: ComponentActivity) {
         }
     }
 
+    val scope = rememberCoroutineScope()
+    var syncBusy by remember { mutableStateOf(false) }
+
     val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) runCatching { activity.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(BackupStore.exportJson(activity)) } }
-            .onSuccess { toast("Резервну копію створено") }.onFailure { toast("Помилка резервної копії: ${it.message}") }
+        if (uri != null && !syncBusy) {
+            syncBusy = true
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val message = try {
+                        val payload = BackupStore.exportJsonFromRoom(activity)
+                        val out = activity.contentResolver.openOutputStream(uri) ?: error("Не вдалося відкрити файл")
+                        out.bufferedWriter().use { it.write(payload) }
+                        "Резервну копію створено"
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        "Помилка резервної копії: ${e.message}"
+                    }
+                    withContext(Dispatchers.Main) { toast(message) }
+                } finally {
+                    withContext(Dispatchers.Main) { syncBusy = false }
+                }
+            }
+        }
     }
     val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) runCatching { val raw = activity.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Порожній файл"); BackupStore.importJson(activity, raw) }
-            .onSuccess { toast("Дані відновлено. Перезапусти додаток") }.onFailure { toast("Помилка відновлення: ${it.message}") }
+        if (uri != null && !syncBusy) {
+            syncBusy = true
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val message = try {
+                        val raw = activity.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                            ?: error("Порожній файл")
+                        BackupStore.importJsonToRoom(activity, raw)
+                        "Дані відновлено. Перезапусти додаток"
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        "Помилка відновлення: ${e.message}"
+                    }
+                    withContext(Dispatchers.Main) { toast(message) }
+                } finally {
+                    withContext(Dispatchers.Main) { syncBusy = false }
+                }
+            }
+        }
     }
 
     val colors = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) { if (dark) dynamicDarkColorScheme(activity) else dynamicLightColorScheme(activity) } else if (dark) darkColorScheme() else lightColorScheme()
@@ -165,8 +208,54 @@ private fun SettingsScreen(activity: ComponentActivity) {
                     OutlinedTextField(webDavUser, { webDavUser = it }, label = { Text("Користувач") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     OutlinedTextField(webDavPass, { webDavPass = it }, label = { Text("Пароль / app password") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     SettingRow("Автосинхронізація", "Раз на 12 годин при доступній мережі") { Switch(webDavEnabled, { webDavEnabled = it; WebDavSync.save(activity, webDavUrl, webDavUser, webDavPass, it) }) }
-                    Button(onClick = { WebDavSync.save(activity, webDavUrl, webDavUser, webDavPass, webDavEnabled); Thread { runCatching { WebDavSync.upload(activity) }.onSuccess { activity.runOnUiThread { toast("WebDAV: дані завантажено") } }.onFailure { activity.runOnUiThread { toast("WebDAV: ${it.message}") } } }.start() }, modifier = Modifier.fillMaxWidth()) { Text("Синхронізувати на сервер") }
-                    OutlinedButton(onClick = { WebDavSync.save(activity, webDavUrl, webDavUser, webDavPass, webDavEnabled); Thread { runCatching { WebDavSync.download(activity) }.onSuccess { activity.runOnUiThread { toast("WebDAV: дані відновлено") } }.onFailure { activity.runOnUiThread { toast("WebDAV: ${it.message}") } } }.start() }, modifier = Modifier.fillMaxWidth()) { Text("Відновити з WebDAV") }
+                    Button(
+                        onClick = {
+                            if (syncBusy) return@Button
+                            syncBusy = true
+                            WebDavSync.save(activity, webDavUrl, webDavUser, webDavPass, webDavEnabled)
+                            scope.launch(Dispatchers.IO) {
+                                try {
+                                    val message = try {
+                                        WebDavSync.uploadSuspend(activity)
+                                        "WebDAV: дані завантажено"
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Throwable) {
+                                        "WebDAV: ${e.message}"
+                                    }
+                                    withContext(Dispatchers.Main) { toast(message) }
+                                } finally {
+                                    withContext(Dispatchers.Main) { syncBusy = false }
+                                }
+                            }
+                        },
+                        enabled = !syncBusy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Синхронізувати на сервер") }
+                    OutlinedButton(
+                        onClick = {
+                            if (syncBusy) return@OutlinedButton
+                            syncBusy = true
+                            WebDavSync.save(activity, webDavUrl, webDavUser, webDavPass, webDavEnabled)
+                            scope.launch(Dispatchers.IO) {
+                                try {
+                                    val message = try {
+                                        WebDavSync.downloadSuspend(activity)
+                                        "WebDAV: дані відновлено"
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Throwable) {
+                                        "WebDAV: ${e.message}"
+                                    }
+                                    withContext(Dispatchers.Main) { toast(message) }
+                                } finally {
+                                    withContext(Dispatchers.Main) { syncBusy = false }
+                                }
+                            }
+                        },
+                        enabled = !syncBusy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Відновити з WebDAV") }
                 } }
 
                 SectionTitle("Автоматичне резервне копіювання")
@@ -177,7 +266,7 @@ private fun SettingsScreen(activity: ComponentActivity) {
                 Text("Зберігаються до 7 автоматичних копій у вибраній папці.", style = MaterialTheme.typography.bodySmall)
 
                 SectionTitle("Резервна копія")
-                Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("Повна ручна копія містить серії, книги, статуси, архіви, завантаження, налаштування плеєра, закладки та позиції відтворення."); Button(onClick = { backupLauncher.launch("Audoiboo-Tracker-backup.json") }, modifier = Modifier.fillMaxWidth()) { Text("Створити резервну копію") }; OutlinedButton(onClick = { restoreLauncher.launch(arrayOf("application/json", "text/plain")) }, modifier = Modifier.fillMaxWidth()) { Text("Відновити з копії") } } }
+                Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("Повна ручна копія містить серії, книги, статуси, архіви, завантаження, налаштування плеєра, закладки та позиції відтворення."); Button(onClick = { if (!syncBusy) backupLauncher.launch("Audoiboo-Tracker-backup.json") }, enabled = !syncBusy, modifier = Modifier.fillMaxWidth()) { Text("Створити резервну копію") }; OutlinedButton(onClick = { if (!syncBusy) restoreLauncher.launch(arrayOf("application/json", "text/plain")) }, enabled = !syncBusy, modifier = Modifier.fillMaxWidth()) { Text("Відновити з копії") } } }
 
                 SectionTitle("Інше")
                 SettingCard("Перевіряти оновлення", if (updateWifi) "Лише по Wi‑Fi" else "Будь-яка мережа") { Switch(checked = updateWifi, onCheckedChange = { updateWifi = it; save() }) }

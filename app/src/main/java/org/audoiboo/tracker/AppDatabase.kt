@@ -93,6 +93,17 @@ data class SeriesResumeEntity(
     val at: Long
 )
 
+@Entity(tableName = "player_library", indices = [Index("relativePath")])
+data class PlayerLibraryEntity(
+    @PrimaryKey val uri: String,
+    val name: String,
+    val relativePath: String,
+    val bookTitle: String? = null,
+    val series: String? = null,
+    val author: String? = null,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 data class SeriesWithBooks(@Embedded val series: SeriesEntity, @Relation(parentColumn = "id", entityColumn = "seriesId") val books: List<BookEntity>)
 
 data class BookWithTags(
@@ -185,6 +196,18 @@ interface LibraryDao {
     @Query("SELECT * FROM series_resume") suspend fun seriesResumeEntries(): List<SeriesResumeEntity>
     @Upsert suspend fun upsertSeriesResume(value: SeriesResumeEntity)
 
+    @Query("SELECT * FROM player_library ORDER BY relativePath COLLATE NOCASE, name COLLATE NOCASE") fun observePlayerLibrary(): Flow<List<PlayerLibraryEntity>>
+    @Query("SELECT * FROM player_library ORDER BY relativePath COLLATE NOCASE, name COLLATE NOCASE") suspend fun playerLibrary(): List<PlayerLibraryEntity>
+    @Upsert suspend fun upsertPlayerLibraryItem(item: PlayerLibraryEntity)
+    @Upsert suspend fun upsertPlayerLibraryItems(items: List<PlayerLibraryEntity>)
+    @Query("DELETE FROM player_library") suspend fun clearPlayerLibrary()
+
+    @Transaction
+    suspend fun replacePlayerLibrary(items: List<PlayerLibraryEntity>) {
+        clearPlayerLibrary()
+        if (items.isNotEmpty()) upsertPlayerLibraryItems(items)
+    }
+
     @Transaction
     suspend fun replacePlaybackQueue(dirs: List<String>) {
         clearPlaybackQueue()
@@ -242,10 +265,10 @@ interface LibraryDao {
         PlaybackQueueEntity::class, PlaybackResumeEntity::class, PlaybackHistoryEntity::class,
         PlayerBookmarkEntity::class, DailyListeningEntity::class, ListeningTotalEntity::class,
         TrackPositionEntity::class, PlayerBookSpeedEntity::class, PlayerSeriesSpeedEntity::class,
-        BrokenTrackEntity::class, SeriesResumeEntity::class
+        BrokenTrackEntity::class, SeriesResumeEntity::class, PlayerLibraryEntity::class
     ],
-    version = 6,
-    exportSchema = false
+    version = 7,
+    exportSchema = true
 )
 abstract class AudoibooDatabase : RoomDatabase() {
     abstract fun libraryDao(): LibraryDao
@@ -291,10 +314,16 @@ abstract class AudoibooDatabase : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS `series_resume` (`series` TEXT NOT NULL, `dir` TEXT NOT NULL, `title` TEXT NOT NULL, `uri` TEXT NOT NULL, `at` INTEGER NOT NULL, PRIMARY KEY(`series`))")
             }
         }
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `player_library` (`uri` TEXT NOT NULL, `name` TEXT NOT NULL, `relativePath` TEXT NOT NULL, `bookTitle` TEXT, `series` TEXT, `author` TEXT, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`uri`))")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_player_library_relativePath` ON `player_library` (`relativePath`)")
+            }
+        }
         @Volatile private var instance: AudoibooDatabase? = null
         fun get(context: Context): AudoibooDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, AudoibooDatabase::class.java, "audoiboo.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build().also { instance = it }
         }
     }

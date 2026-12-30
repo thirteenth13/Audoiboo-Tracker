@@ -2,7 +2,7 @@ package org.audoiboo.tracker
 
 /** Pure validation rules for backup envelopes so restore can fail before mutating app state. */
 internal object BackupFormatPolicy {
-    const val CURRENT_FORMAT = 12
+    const val CURRENT_FORMAT = 13
 
     fun validate(
         format: Int?,

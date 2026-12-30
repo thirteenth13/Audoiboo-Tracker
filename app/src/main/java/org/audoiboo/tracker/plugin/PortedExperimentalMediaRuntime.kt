@@ -50,8 +50,14 @@ object PortedExperimentalMediaRuntime {
                 manifest.hosts.any { host == it || host.endsWith(".$it") } && regex.matches(uri.path.orEmpty())
             }.getOrDefault(false)
 
+            fun addDiagnostic(message: String, cap: Int = 200) {
+                synchronized(found) {
+                    if (diagnostics.size < cap) diagnostics += message
+                }
+            }
+
             fun isAcceptedMedia(url: String): Boolean =
-                PluginWebViewMediaCaptureRuntime.isMedia(manifest, rule, url) || trustedExternalMedia(manifest.id, url)
+                PluginWebViewMediaCaptureRuntime.isMedia(manifest, rule, url) || trustedExternalMedia(manifest, url)
 
             fun remember(raw: String?, source: String) {
                 if (!captureArmed.get()) return
@@ -77,11 +83,12 @@ object PortedExperimentalMediaRuntime {
                 val direct = all.filter(::isAcceptedMedia)
                 val selected = if (rule.preferDirectMedia && direct.isNotEmpty()) direct else all
                 val sorted = if (rule.sortTrackNumber) selected.sortedWith(compareBy({ PluginWebViewMediaCaptureRuntime.trackNumber(it) ?: Int.MAX_VALUE }, { it })) else selected
-                synchronized(found) {
+                val snapshotDiagnostics = synchronized(found) {
                     diagnostics += reason
                     diagnostics += "ported-clicks=$clicks"
                     diagnostics += "ported-requests=${requests.get()}"
                     diagnostics += "media=${sorted.size}"
+                    diagnostics.toList()
                 }
                 runCatching {
                     webView.stopLoading()
@@ -89,21 +96,23 @@ object PortedExperimentalMediaRuntime {
                     webView.removeJavascriptInterface(BRIDGE)
                     webView.destroy()
                 }
-                onComplete(PluginMediaCaptureResult(pageUrl, sorted, synchronized(found) { diagnostics.toList() }))
+                onComplete(PluginMediaCaptureResult(pageUrl, sorted, snapshotDiagnostics))
             }
+
+            val maxTracks = rule.maxResults.coerceIn(60, 250)
 
             fun startCapture(view: WebView, source: String) {
                 if (finished.get() || !started.compareAndSet(false, true)) return
-                diagnostics += "ported-start:$source"
+                addDiagnostic("ported-start:$source")
                 view.evaluateJavascript(installHooks(manifest.id), null)
                 handler.postDelayed({
                     if (finished.get()) return@postDelayed
                     if (manifest.id == "knigavuhe") {
                         synchronized(found) { found.clear(); keys.clear() }
                         captureArmed.set(true)
-                        diagnostics += "ported-armed"
+                        addDiagnostic("ported-armed")
                     }
-                    prepareAndTraverse(view, manifest.id, handler, diagnostics) { clicks++ }
+                    prepareAndTraverse(view, manifest.id, handler, ::addDiagnostic, maxTracks) { clicks++ }
                 }, if (manifest.id == "knigavuhe") 2_200L else 700L)
                 handler.postDelayed({ if (!finished.get()) view.evaluateJavascript(scanScript(manifest.id), null) }, 3_200L)
                 handler.postDelayed({ if (!finished.get()) finish("ported-finished") }, minOf(rule.timeoutMs, 24_000L))
@@ -121,7 +130,7 @@ object PortedExperimentalMediaRuntime {
                 @JavascriptInterface fun media(value: String?) = handler.post { remember(value, "js") }
                 @JavascriptInterface fun body(value: String?) = handler.post { scanCandidates(value, pageUrl).forEach { remember(it, "body") } }
                 @JavascriptInterface fun event(value: String?) = handler.post {
-                    if (!value.isNullOrBlank() && diagnostics.size < 140) synchronized(found) { diagnostics += "js:$value" }
+                    if (!value.isNullOrBlank()) addDiagnostic("js:$value", cap = 140)
                 }
             }, BRIDGE)
 
@@ -136,7 +145,7 @@ object PortedExperimentalMediaRuntime {
                 }
                 override fun onPageFinished(view: WebView, url: String) {
                     if (!PluginWebViewMediaCaptureRuntime.isAllowedPage(manifest, rule, url) || finished.get()) return
-                    diagnostics += "ported-loaded"
+                    addDiagnostic("ported-loaded")
                     startCapture(view, "page-finished")
                 }
             }
@@ -147,23 +156,30 @@ object PortedExperimentalMediaRuntime {
         }
     }
 
-    private fun prepareAndTraverse(view: WebView, site: String, handler: Handler, diagnostics: MutableList<String>, clicked: () -> Unit) {
+    private fun prepareAndTraverse(
+        view: WebView,
+        site: String,
+        handler: Handler,
+        addDiagnostic: (String) -> Unit,
+        maxTracks: Int,
+        clicked: () -> Unit
+    ) {
         if (site == "knigavuhe") {
             view.evaluateJavascript(markActionScript("(?:^|\\s)Слушать полностью(?:\\s|$)")) { raw ->
                 val rect = parseRect(raw)
                 if (rect != null) {
-                    diagnostics += "ported-prepare-hit"
+                    addDiagnostic("ported-prepare-hit")
                     dispatchTap(view, rect.first, rect.second)
                     clicked()
-                } else diagnostics += "ported-prepare-miss"
-                handler.postDelayed({ probeKnigavuheApi(view, diagnostics) }, 450L)
-                handler.postDelayed({ traverseSequential(view, site, handler, diagnostics, clicked, firstTrackWaits = 0) }, 1_500L)
+                } else addDiagnostic("ported-prepare-miss")
+                handler.postDelayed({ probeKnigavuheApi(view, addDiagnostic) }, 450L)
+                handler.postDelayed({ traverseSequential(view, site, handler, addDiagnostic, maxTracks, clicked, firstTrackWaits = 0) }, 1_500L)
             }
-        } else traverseSequential(view, site, handler, diagnostics, clicked)
+        } else traverseSequential(view, site, handler, addDiagnostic, maxTracks, clicked)
         handler.postDelayed({ view.evaluateJavascript(scanScript(site), null) }, 5_500L)
     }
 
-    private fun probeKnigavuheApi(view: WebView, diagnostics: MutableList<String>) {
+    private fun probeKnigavuheApi(view: WebView, addDiagnostic: (String) -> Unit) {
         val findIdScript = """
             (function(){
               var h=document.documentElement.outerHTML.replace(/\\\//g,'/');
@@ -173,8 +189,8 @@ object PortedExperimentalMediaRuntime {
         """.trimIndent()
         view.evaluateJavascript(findIdScript) { raw ->
             val id = raw.trim('"')
-            if (id.isBlank()) { diagnostics += "kv-play-api:book-id-miss"; return@evaluateJavascript }
-            diagnostics += "kv-play-api:id=$id"
+            if (id.isBlank()) { addDiagnostic("kv-play-api:book-id-miss"); return@evaluateJavascript }
+            addDiagnostic("kv-play-api:id=$id")
             val probeScript = """
                 fetch('/play/id/$id',{headers:{'X-Requested-With':'XMLHttpRequest','Accept':'application/json,text/plain,*/*'}})
                   .then(r=>r.text())
@@ -189,31 +205,32 @@ object PortedExperimentalMediaRuntime {
         view: WebView,
         site: String,
         handler: Handler,
-        diagnostics: MutableList<String>,
+        addDiagnostic: (String) -> Unit,
+        maxTracks: Int,
         clicked: () -> Unit,
         index: Int = 0,
         misses: Int = 0,
         firstTrackWaits: Int = 0
     ) {
-        if (index >= 60 || misses >= 4) {
-            diagnostics += "ported-track-stop:index=$index misses=$misses"
+        if (index >= maxTracks || misses >= 4) {
+            addDiagnostic("ported-track-stop:index=$index misses=$misses")
             return
         }
         view.evaluateJavascript(trackTargetScript(site, index)) { raw ->
             val rect = parseRect(raw)
             if (rect == null) {
                 if (site == "knigavuhe" && index == 0 && firstTrackWaits < 14) {
-                    diagnostics += "kv-playlist-wait=${firstTrackWaits + 1}"
-                    handler.postDelayed({ traverseSequential(view, site, handler, diagnostics, clicked, 0, 0, firstTrackWaits + 1) }, 500L)
+                    addDiagnostic("kv-playlist-wait=${firstTrackWaits + 1}")
+                    handler.postDelayed({ traverseSequential(view, site, handler, addDiagnostic, maxTracks, clicked, 0, 0, firstTrackWaits + 1) }, 500L)
                 } else {
-                    handler.postDelayed({ traverseSequential(view, site, handler, diagnostics, clicked, index + 1, misses + 1, firstTrackWaits) }, 150L)
+                    handler.postDelayed({ traverseSequential(view, site, handler, addDiagnostic, maxTracks, clicked, index + 1, misses + 1, firstTrackWaits) }, 150L)
                 }
             } else {
                 if (site != "poleknig") dispatchTap(view, rect.first, rect.second)
                 clicked()
                 handler.postDelayed({
                     view.evaluateJavascript(scanScript(site), null)
-                    traverseSequential(view, site, handler, diagnostics, clicked, index + 1, 0, firstTrackWaits)
+                    traverseSequential(view, site, handler, addDiagnostic, maxTracks, clicked, index + 1, 0, firstTrackWaits)
                 }, if (site == "poleknig") 520L else 360L)
             }
         }
@@ -368,13 +385,14 @@ object PortedExperimentalMediaRuntime {
 
     private fun looksAudio(url: String): Boolean = Regex("""\.(?:mp3|m4a|m4b|aac|ogg|opus|flac|m3u8)(?:[?#]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(url)
 
-    private fun trustedExternalMedia(site: String, url: String): Boolean {
+    internal fun trustedExternalMedia(manifest: PluginPackageManifest, url: String): Boolean {
         if (!looksAudio(url)) return false
-        val lower = url.lowercase()
-        return when (site) {
-            "izib" -> lower.startsWith("https://abookfiles.online/") || Regex("""^https://[^/]+\.abookfiles\.online/""").containsMatchIn(lower)
-            "lis10book" -> lower.startsWith("https://fantbox.net/") || Regex("""^https://[^/]+\.fantbox\.net/""").containsMatchIn(lower)
-            else -> false
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        if (uri.scheme?.lowercase() != "https") return false
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
+        return manifest.permissions.effectiveDownloadHosts.any { allowed ->
+            val normalized = allowed.lowercase().trimEnd('.')
+            host == normalized || host.endsWith(".$normalized")
         }
     }
 

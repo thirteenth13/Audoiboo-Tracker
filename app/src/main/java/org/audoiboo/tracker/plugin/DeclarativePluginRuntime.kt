@@ -71,33 +71,20 @@ class DeclarativePluginRuntime(private val sandbox:PluginSandbox,private val dec
   val surname=tokens.lastOrNull()?:return emptyList()
   val refs=mutableListOf<SourceBookRef>()
   var resolvedAuthorUrl:String?=null
-  val query=URLEncoder.encode(author,StandardCharsets.UTF_8.name())
-  val search=session.httpGet("https://baza-knig.info/index.php?do=search&subaction=search&story=$query")
-  if(search.statusCode in 200..299){
-   val doc=Jsoup.parse(search.body,search.finalUrl)
-   doc.select("article.abook-item").forEach{card->
-    val authorLink=card.selectFirst("a.author-title[href*='/avtor-'], a[href*='/avtor-']")?:return@forEach
-    if(!sameAuthor(authorLink.text(),author))return@forEach
-    resolvedAuthorUrl=resolveUrl(authorLink,authorLink.attr("href"))
-    collectCanonicalBookRefs(card,"a.book-title[href*='/audio-'], h2.abook-title a[href*='/audio-']",manifest,canonical,author,refs)
-   }
-  }
-  if(resolvedAuthorUrl==null){
-   val initial=surname.first()
-   val encoded=URLEncoder.encode(initial.uppercaseChar().toString(),StandardCharsets.UTF_8.name())
-   fun pageUrl(page:Int)="https://baza-knig.info/authors/let-$encoded"+(if(page==1)"" else "?page=$page")
-   val first=session.httpGet(pageUrl(1))
-   if(first.statusCode in 200..299){
-    val firstDoc=Jsoup.parse(first.body,first.finalUrl)
-    resolvedAuthorUrl=exactAuthorUrl(firstDoc,author,"a[href*='/avtor-']")
-    val maxPage=firstDoc.select("a[href]").mapNotNull{Regex("[?&](?:page|p)=(\\d+)").find(it.attr("href"))?.groupValues?.getOrNull(1)?.toIntOrNull()}.maxOrNull()?.coerceAtMost(28)?:1
-    if(resolvedAuthorUrl==null&&maxPage>1){
-     for(page in 2..maxPage){
-      val response=session.httpGet(pageUrl(page))
-      if(response.statusCode !in 200..299)continue
-      resolvedAuthorUrl=exactAuthorUrl(Jsoup.parse(response.body,response.finalUrl),author,"a[href*='/avtor-']")
-      if(resolvedAuthorUrl!=null)break
-     }
+  val initial=surname.first()
+  val encoded=URLEncoder.encode(initial.uppercaseChar().toString(),StandardCharsets.UTF_8.name())
+  fun pageUrl(page:Int)="https://baza-knig.info/authors/let-$encoded"+(if(page==1)"" else "?page=$page")
+  val first=session.httpGet(pageUrl(1))
+  if(first.statusCode in 200..299){
+   val firstDoc=Jsoup.parse(first.body,first.finalUrl)
+   resolvedAuthorUrl=exactAuthorUrl(firstDoc,author,"a[href*='/avtor-']")
+   val maxPage=firstDoc.select("a[href]").mapNotNull{Regex("[?&](?:page|p)=(\\d+)").find(it.attr("href"))?.groupValues?.getOrNull(1)?.toIntOrNull()}.maxOrNull()?.coerceAtMost(28)?:1
+   if(resolvedAuthorUrl==null&&maxPage>1){
+    for(page in 2..maxPage){
+     val response=session.httpGet(pageUrl(page))
+     if(response.statusCode !in 200..299)continue
+     resolvedAuthorUrl=exactAuthorUrl(Jsoup.parse(response.body,response.finalUrl),author,"a[href*='/avtor-']")
+     if(resolvedAuthorUrl!=null)break
     }
    }
   }
@@ -123,8 +110,8 @@ class DeclarativePluginRuntime(private val sandbox:PluginSandbox,private val dec
  private fun authorSortKey(value:String):String{val tokens=authorTokens(value);if(tokens.isEmpty())return "";return (listOf(tokens.last())+tokens.dropLast(1)).joinToString(" ")}
  private fun appendQueryParameter(url:String,name:String,value:Int)=url+(if('?' in url)'&' else '?')+"$name=$value"
  private fun authorTokens(value:String)=SourceIdentityMatcher.normalizeTitle(value).split(Regex("[^\\p{L}\\p{N}]+")).filter{it.isNotBlank()&&it !in setOf("автор","author")}
- private fun stripAuthorSuffix(title:String,author:String):String{var result=title.trim();listOf(author,authorTokens(author).reversed().joinToString(" ")).filter{it.isNotBlank()}.distinct().forEach{result=result.replace(Regex("\\s+${Regex.escape(it)}$",RegexOption.IGNORE_CASE),"").trim()};return result}
- private fun slugifyRussian(value:String):String{val map=mapOf('а' to "a",'б' to "b",'в' to "v",'г' to "g",'д' to "d",'е' to "e",'ё' to "e",'ж' to "zh",'з' to "z",'и' to "i",'й' to "y",'к' to "k",'л' to "l",'м' to "m",'н' to "n",'о' to "o",'п' to "p",'р' to "r",'с' to "s",'т' to "t",'у' to "u",'ф' to "f",'х' to "h",'ц' to "c",'ч' to "ch",'ш' to "sh",'щ' to "shh",'ъ' to "",'ы' to "y",'ь' to "",'э' to "e",'ю' to "yu",'я' to "ya");val out=StringBuilder();value.lowercase().forEach{ch->when{ch in map->out.append(map.getValue(ch));ch.isLetterOrDigit()->out.append(ch);out.isNotEmpty()&&out.last()!='-'->out.append('-')}};return out.toString().trim('-').replace(Regex("-+"),"-")}
+ private fun stripAuthorSuffix(title:String,author:String):String{var result=title.trim();listOf(author,authorTokens(author).reversed().joinToString(" ")).filter{it.isNotBlank()}.distinct().forEach{result=result.replace(Regex("(?iu)\\s+${Regex.escape(it)}$"),"").trim()};return result}
+ internal fun slugifyRussian(value:String):String{val out=StringBuilder();value.lowercase().forEach{ch->when{ch in CYRILLIC_TRANSLIT->out.append(CYRILLIC_TRANSLIT.getValue(ch));ch in 'a'..'z'||ch in '0'..'9'->out.append(ch);out.isNotEmpty()&&out.last()!='-'->out.append('-')}};return out.toString().trim('-').replace(Regex("-+"),"-")}
  fun resolveBook(manifest:PluginPackageManifest,packageDir:File,url:String):SourceBook?{requireCapability(manifest,SourceCapability.BOOK_LOOKUP);val spec=loadEntrypoint(manifest,packageDir,"bookLookup") as? DeclarativeEntrypoint.BookLookup?:throw PluginSandboxViolation("bookLookup entrypoint has wrong operation");val session=sandbox.open(manifest);val response=session.httpGet(url);if(response.statusCode !in 200..299)return null;val document=Jsoup.parse(response.body,response.finalUrl);var title=extract(document,spec.title)?.takeIf{it.isNotBlank()}?:return null;title=applyRegex(title,spec.titleRegex);return SourceBook(sourceId=manifest.id,remoteId=spec.remoteId?.let{extract(document,it)}?.takeIf{it.isNotBlank()},url=response.finalUrl,title=title,authors=spec.author?.let{extract(document,it)}?.takeIf{it.isNotBlank()}?.let{listOf(SourceAuthor(it))}.orEmpty(),seriesTitle=spec.seriesTitle?.let{extract(document,it)}?.takeIf{it.isNotBlank()},seriesNumber=spec.seriesNumber?.let{extract(document,it)}?.let(::parseNumber),coverUrl=spec.coverUrl?.let{extract(document,it)}?.takeIf{it.isNotBlank()}?.let{resolveUrl(document,it)},description=spec.description?.let{extract(document,it)}?.takeIf{it.isNotBlank()})}
  fun resolveDownloads(manifest:PluginPackageManifest,packageDir:File,url:String):List<DownloadCandidate>{requireCapability(manifest,SourceCapability.DOWNLOAD_RESOLUTION);val spec=loadEntrypoint(manifest,packageDir,"downloadResolution") as? DeclarativeEntrypoint.DownloadResolution?:throw PluginSandboxViolation("downloadResolution entrypoint has wrong operation");val session=sandbox.open(manifest);val response=session.httpGet(url);if(response.statusCode !in 200..299)return emptyList();val document=Jsoup.parse(response.body,response.finalUrl);val results=document.select(spec.items.item).mapNotNull{item->val raw=extract(item,spec.items.link)?.takeIf{it.isNotBlank()}?:return@mapNotNull null;DownloadCandidate(spec.type,resolveUrl(item,raw),spec.fileName)}.distinctBy{it.url};session.requireOutputSize(results.size);return results}
  private fun loadSupplementRefs(session:PluginSandboxSession,seriesDocument:Element,expectedTitle:String,supplement:SeriesSupplement):List<SourceBookRef>{val start=extract(seriesDocument,supplement.startLink)?.takeIf{it.isNotBlank()}?:return emptyList();var nextUrl:String?=resolveUrl(seriesDocument,start);val expected=SourceIdentityMatcher.normalizeTitle(expectedTitle);val results=mutableListOf<SourceBookRef>();val visited=hashSetOf<String>();repeat(supplement.maxPages){val current=nextUrl?:return@repeat;if(!visited.add(current))return@repeat;val response=session.httpGet(current);if(response.statusCode !in 200..299)return@repeat;val document=Jsoup.parse(response.body,response.finalUrl);document.select(supplement.items.item).forEach{item->val itemSeries=extract(item,supplement.seriesTitle)?.takeIf{it.isNotBlank()}?.let(SourceIdentityMatcher::normalizeTitle);if(itemSeries!=expected)return@forEach;val link=extract(item,supplement.items.link)?.takeIf{it.isNotBlank()}?:return@forEach;results+=SourceBookRef(remoteId=supplement.items.remoteId?.let{extract(item,it)}?.takeIf{it.isNotBlank()},url=resolveUrl(item,link),title=supplement.items.title?.let{extract(item,it)}?.takeIf{it.isNotBlank()},number=supplement.items.number?.let{extract(item,it)}?.let(::parseNumber))};nextUrl=supplement.nextPage?.let{extract(document,it)}?.takeIf{it.isNotBlank()}?.let{resolveUrl(document,it)}};session.requireOutputSize(results.size);return results}
@@ -133,7 +120,19 @@ class DeclarativePluginRuntime(private val sandbox:PluginSandbox,private val dec
  private fun requireCapability(manifest:PluginPackageManifest,capability:SourceCapability){if(capability !in manifest.capabilities)throw PluginSandboxViolation("Plugin did not declare $capability")}
  private fun extract(element:Element,expression:String):String?{expression.split("||").map{it.trim()}.filter{it.isNotBlank()}.forEach{alternative->val(selector,attribute)=splitSelectorAttribute(alternative);val target=if(selector.isBlank())element else element.selectFirst(selector)?:return@forEach;val value=when{attribute==null->target.text();attribute.equals("text",true)->target.text();else->target.attr(attribute)}.trim();if(value.isNotBlank())return value};return null}
  private fun splitSelectorAttribute(expression:String):Pair<String,String?>{val marker=expression.lastIndexOf('@');return if(marker<0)expression to null else expression.substring(0,marker).trim() to expression.substring(marker+1).trim()}
- private fun resolveUrl(element:Element,raw:String)=element.baseUri().let{base->runCatching{java.net.URI(base).resolve(raw).toString()}.getOrDefault(raw)}
+ private fun resolveUrl(element:Element,raw:String)=SafeUri.resolve(element.baseUri(),raw)?:raw
  private fun applyRegex(value:String,pattern:String?):String{if(pattern.isNullOrBlank())return value.trim();val match=Regex(pattern).find(value)?:return value.trim();return match.groupValues.getOrNull(1)?.takeIf{it.isNotBlank()}?.trim()?:match.value.trim()}
  private fun parseNumber(value:String)=Regex("-?[0-9]+(?:[.,][0-9]+)?").find(value)?.value?.replace(',','.')?.toDoubleOrNull()
+
+ private companion object {
+  val CYRILLIC_TRANSLIT = mapOf(
+   'а' to "a", 'б' to "b", 'в' to "v", 'г' to "g", 'ґ' to "g", 'д' to "d",
+   'е' to "e", 'ё' to "e", 'є' to "ye", 'ж' to "zh", 'з' to "z", 'и' to "i",
+   'і' to "i", 'ї' to "yi", 'й' to "y", 'к' to "k", 'л' to "l", 'м' to "m",
+   'н' to "n", 'о' to "o", 'п' to "p", 'р' to "r", 'с' to "s", 'т' to "t",
+   'у' to "u", 'ф' to "f", 'х' to "h", 'ц' to "c", 'ч' to "ch", 'ш' to "sh",
+   'щ' to "shh", 'ъ' to "", 'ы' to "y", 'ь' to "", 'э' to "e", 'ю' to "yu",
+   'я' to "ya"
+  )
+ }
 }

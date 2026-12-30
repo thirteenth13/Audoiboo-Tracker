@@ -109,7 +109,8 @@ object OpenLibraryMetadataPlugin : SourcePlugin, MetadataProvider, AuthorCatalog
                 isbn = isbn,
                 confidence = confidence
             )
-            if (best == null || metadata.confidence > best!!.confidence) best = metadata
+            val currentBest = best
+            if (currentBest == null || metadata.confidence > currentBest.confidence) best = metadata
         }
         return best
     }

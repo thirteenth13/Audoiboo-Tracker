@@ -265,9 +265,15 @@ internal fun audiobooComparableBookTitle(title: String, seriesTitle: String?): S
             .filterNot { it in seriesTokens }
             .joinToString(" ")
     }
+    val noiseWords = setOf(
+        "книга", "том", "часть", "частина", "аудиокнига", "аудиокниги",
+        "аудио", "слушать", "онлайн", "book", "volume", "vol"
+    )
     return normalized
-        .replace(Regex("\\b(книга|том|часть|частина|аудиокнига|аудиокниги|аудио|слушать|онлайн|book|volume|vol)\\b"), " ")
-        .replace(Regex("\\b\\d+(?:[.,]\\d+)?\\b"), " ")
+        .split(' ')
+        .filter { it.isNotBlank() && it !in noiseWords }
+        .joinToString(" ")
+        .replace(Regex("(?<![\\p{L}\\p{N}_])\\d+(?:[.,]\\d+)?(?![\\p{L}\\p{N}_])"), " ")
         .replace(Regex("\\s+"), " ")
         .trim()
 }

@@ -1,11 +1,12 @@
 package org.audoiboo.tracker
 
 import android.util.Log
+import org.audoiboo.tracker.plugin.HostPluginHttpTransport
+import org.audoiboo.tracker.plugin.SafeUri
 import org.audoiboo.tracker.plugin.SeriesDiagnosticLog
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
-import org.jsoup.nodes.Element
-import java.net.URI
+import java.io.IOException
 import java.net.URLDecoder
 
 internal data class FastBook(
@@ -31,7 +32,7 @@ internal object AudiobooFastParser {
     fun resolveSeries(url: String): FastResolvedSeries? = runCatching {
         val doc = fetch(url)
         val location = doc.location().ifBlank { url }
-        val uri = URI(location)
+        val uri = SafeUri.parse(location) ?: return@runCatching null
 
         if (isKnigavuhe(uri.host)) {
             return@runCatching resolveKnigavuheSeries(doc, location)
@@ -52,7 +53,7 @@ internal object AudiobooFastParser {
     }.getOrNull()
 
     fun parseSeries(url: String): List<FastBook>? = runCatching {
-        val host = URI(url).host
+        val host = SafeUri.parse(url)?.host
         if (isKnigavuhe(host)) return@runCatching parseKnigavuheSeries(url)
 
         val collected = linkedMapOf<String, FastBook>()
@@ -96,10 +97,10 @@ internal object AudiobooFastParser {
     }.getOrNull()
 
     private fun resolveKnigavuheSeries(doc: Document, location: String): FastResolvedSeries? {
-        val uri = runCatching { URI(location) }.getOrNull() ?: return null
+        val uri = SafeUri.parse(location) ?: return null
         if (uri.path.orEmpty().contains("/series/", true)) {
             val h1 = doc.selectFirst("h1")?.text()?.trim().orEmpty()
-            val fromHeading = Regex("(?i)^цикл\\s*[«\"“]?(.+?)[»\"”]?\\s+автор\\b")
+            val fromHeading = Regex("(?iu)^цикл\\s*[«\"“]?(.+?)[»\"”]?\\s+автор(?![\\p{L}\\p{N}_])")
                 .find(h1)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
             val fromSlug = uri.path.split('/').filter { it.isNotBlank() }
                 .let { parts -> parts.indexOfFirst { it.equals("series", true) }.let { i -> parts.getOrNull(i + 1) } }
@@ -124,14 +125,12 @@ internal object AudiobooFastParser {
             ?: doc.selectFirst("h1")?.text()?.trim()
             ?: return null
         val author = doc.selectFirst("a[href*=/author/]")?.text()?.trim()?.takeIf { it.isNotBlank() }
-        val baseHost = runCatching { URI(doc.location().ifBlank { url }).host?.lowercase() }.getOrNull()
 
         return doc.select("a[href*=/book/]")
             .mapNotNull { a ->
                 val href = a.absUrl("href").ifBlank { a.attr("href") }
-                val uri = runCatching { URI(href) }.getOrNull() ?: return@mapNotNull null
+                val uri = SafeUri.parse(href) ?: return@mapNotNull null
                 if (!isKnigavuhe(uri.host) || !uri.path.orEmpty().contains("/book/", true)) return@mapNotNull null
-                if (baseHost != null && uri.host?.lowercase() != baseHost && !isKnigavuhe(uri.host)) return@mapNotNull null
                 val title = a.text().trim()
                     .replace(Regex("^\\d+\\.\\s*"), "")
                     .takeIf { it.isNotBlank() }
@@ -167,7 +166,7 @@ internal object AudiobooFastParser {
         val authorLi = card.select("li").firstOrNull { it.text().trim().startsWith("Автор:", true) }
         val authorAnchor = authorLi?.selectFirst("a[href]")
         val author = authorAnchor?.text()?.trim().takeUnless { it.isNullOrBlank() }
-            ?: authorLi?.text()?.replace(Regex("^Автор:\\s*", RegexOption.IGNORE_CASE), "")?.trim()
+            ?: authorLi?.text()?.replace(Regex("(?iu)^Автор:\\s*"), "")?.trim()
         val authorUrl = authorAnchor?.absUrl("href")?.takeIf { it.isNotBlank() }
 
         val seriesLi = card.select("li").firstOrNull {
@@ -176,7 +175,7 @@ internal object AudiobooFastParser {
         val seriesTitle = seriesLi?.selectFirst("a[href*=/xfsearch/cikl/]")?.text()?.trim()
             ?.takeIf { it.isNotBlank() }
             ?: seriesLi?.text()
-                ?.replace(Regex("^Серия:?\\s*", RegexOption.IGNORE_CASE), "")
+                ?.replace(Regex("(?iu)^Серия:?\\s*"), "")
                 ?.replace(Regex("\\s*\\(\\d+\\)\\s*$"), "")
                 ?.trim()
                 ?.takeIf { it.isNotBlank() }
@@ -190,21 +189,23 @@ internal object AudiobooFastParser {
         )
     }
 
-    private fun nextPage(doc: Document): String? {
-        val current = Regex("/page/(\\d+)/?", RegexOption.IGNORE_CASE).find(doc.location())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
-        val basePath = URI(doc.location()).path.replace(Regex("/page/\\d+/?$", RegexOption.IGNORE_CASE), "/")
+    internal fun nextPage(doc: Document): String? {
+        val location = doc.location()
+        val current = Regex("/page/(\\d+)/?", RegexOption.IGNORE_CASE).find(location)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+        val basePath = SafeUri.parse(location)?.path?.replace(Regex("/page/\\d+/?$", RegexOption.IGNORE_CASE), "/") ?: return null
         return doc.select("a[href]").mapNotNull { a ->
             val href = a.absUrl("href").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val u = runCatching { URI(href) }.getOrNull() ?: return@mapNotNull null
-            val m = Regex("/page/(\\d+)/?", RegexOption.IGNORE_CASE).find(u.path) ?: return@mapNotNull null
+            val u = SafeUri.parse(href) ?: return@mapNotNull null
+            val path = u.path.orEmpty()
+            val m = Regex("/page/(\\d+)/?", RegexOption.IGNORE_CASE).find(path) ?: return@mapNotNull null
             val page = m.groupValues[1].toIntOrNull() ?: return@mapNotNull null
-            val sameBase = u.path.replace(Regex("/page/\\d+/?$", RegexOption.IGNORE_CASE), "/") == basePath
+            val sameBase = path.replace(Regex("/page/\\d+/?$", RegexOption.IGNORE_CASE), "/") == basePath
             if (sameBase && page > current) page to href else null
         }.minByOrNull { it.first }?.second
     }
 
     private fun seriesNameFromUrl(url: String): String? = runCatching {
-        val path = URI(url).path.orEmpty().split('/').filter { it.isNotBlank() }
+        val path = SafeUri.parse(url)?.path.orEmpty().split('/').filter { it.isNotBlank() }
         val index = path.indexOfFirst { it.equals("cikl", true) }
         path.getOrNull(index + 1)
             ?.let { URLDecoder.decode(it, "UTF-8").replace('+', ' ') }
@@ -235,31 +236,35 @@ internal object AudiobooFastParser {
         .replace(Regex("\\s+"), " ")
 
     private fun fetch(url: String): Document = try {
-        val response = Jsoup.connect(url)
-            .userAgent(UA)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-            .header("Accept-Language", "ru-RU,ru;q=0.9,uk-UA;q=0.8,uk;q=0.7,en-US;q=0.6,en;q=0.5")
-            .header("Cache-Control", "no-cache")
-            .header("Pragma", "no-cache")
-            .header("Upgrade-Insecure-Requests", "1")
-            .header("Sec-Fetch-Dest", "document")
-            .header("Sec-Fetch-Mode", "navigate")
-            .header("Sec-Fetch-Site", "same-origin")
-            .header("Sec-Fetch-User", "?1")
-            .referrer(runCatching {
-                val uri = URI(url)
-                "${uri.scheme}://${uri.host}/"
-            }.getOrDefault("https://audioboo.org/"))
-            .timeout(12_000)
-            .followRedirects(true)
-            .execute()
+        val referrer = SafeUri.parse(url)?.let { uri ->
+            if (!uri.scheme.isNullOrBlank() && !uri.host.isNullOrBlank()) "${uri.scheme}://${uri.host}/" else null
+        } ?: "https://audioboo.org/"
+        val response = HostPluginHttpTransport.getWithRedirects(
+            url = url,
+            headers = mapOf(
+                "User-Agent" to UA,
+                "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+                "Accept-Language" to "ru-RU,ru;q=0.9,uk-UA;q=0.8,uk;q=0.7,en-US;q=0.6,en;q=0.5",
+                "Cache-Control" to "no-cache",
+                "Pragma" to "no-cache",
+                "Upgrade-Insecure-Requests" to "1",
+                "Sec-Fetch-Dest" to "document",
+                "Sec-Fetch-Mode" to "navigate",
+                "Sec-Fetch-Site" to "same-origin",
+                "Sec-Fetch-User" to "?1",
+                "Referer" to referrer
+            )
+        )
 
-        val body = response.body()
-        val netMessage = "NET audioboo GET $url -> ${response.statusCode()}, ${body.length}b final=${response.url()}"
+        val body = response.body
+        val netMessage = "NET audioboo GET $url -> ${response.statusCode}, ${body.length}b final=${response.finalUrl}"
         Log.d("AudoibooNet", netMessage)
         Log.i("AudoibooSeries", netMessage)
         SeriesDiagnosticLog.i(netMessage)
-        Jsoup.parse(body, response.url().toString())
+        if (response.statusCode !in 200..299) {
+            throw IOException("HTTP ${response.statusCode} fetching $url")
+        }
+        Jsoup.parse(body, response.finalUrl)
     } catch (t: Throwable) {
         val netMessage = "NET audioboo GET $url FAILED"
         Log.e("AudoibooNet", netMessage, t)

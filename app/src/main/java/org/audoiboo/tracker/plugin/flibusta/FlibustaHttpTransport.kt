@@ -1,11 +1,36 @@
 package org.audoiboo.tracker.plugin.flibusta
 
+import org.audoiboo.tracker.plugin.HostPluginHttpTransport
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
 fun interface FlibustaTransport {
     fun get(url: String, headers: Map<String, String>): FlibustaHttpResponse
+}
+
+/**
+ * Default Flibusta transport backed by [HostPluginHttpTransport], giving Flibusta catalog and FB2
+ * requests DoH/proxy fallback and safe cross-protocol redirect following.
+ */
+class HostPluginFlibustaTransport(
+    private val maxRedirects: Int = 8,
+    private val maxBodyBytes: Long = 64L * 1024L * 1024L
+) : FlibustaTransport {
+    override fun get(url: String, headers: Map<String, String>): FlibustaHttpResponse {
+        val response = HostPluginHttpTransport.getBytesWithRedirects(
+            url = url,
+            headers = headers,
+            maxResponseBytes = maxBodyBytes,
+            maxRedirects = maxRedirects
+        )
+        return FlibustaHttpResponse(
+            statusCode = response.statusCode,
+            finalUrl = response.finalUrl,
+            headers = response.headers,
+            body = response.body
+        )
+    }
 }
 
 class HttpUrlConnectionFlibustaTransport(

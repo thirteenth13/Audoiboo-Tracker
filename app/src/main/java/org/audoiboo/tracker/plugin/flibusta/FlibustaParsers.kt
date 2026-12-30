@@ -236,10 +236,14 @@ abstract class BaseFlibustaParser(
         // itself is only "(fb2)", "(epub)", "скачать", etc.
         val row = anchor.closest("li, tr, p, div") ?: anchor.parent()
         if (row != null) {
+            val anchorBookId = absoluteUrl(anchor.baseUri(), anchor.attr("href"))
+                ?.let { bookId(pathOf(it)) }
             val clone = row.clone()
             clone.select("a[href]").forEach { link ->
                 val text = cleanText(link.text())
-                if (isFormatLabel(text) || pathOf(link.absUrl("href").ifBlank { link.attr("href") }).contains("/${bookId(pathOf(absoluteUrl(anchor.baseUri(), anchor.attr("href")) ?: ""))}/")) {
+                val matchesBookId = anchorBookId != null &&
+                    pathOf(link.absUrl("href").ifBlank { link.attr("href") }).contains("/$anchorBookId/")
+                if (isFormatLabel(text) || matchesBookId) {
                     link.remove()
                 }
             }
@@ -260,22 +264,31 @@ abstract class BaseFlibustaParser(
         val root = document.selectFirst("#main, #content, #bodyContent, main, .content") ?: document.body() ?: return emptyList()
         val output = mutableListOf<FlibustaCatalogEntry>()
         val seen = linkedSetOf<String>()
+        val allAnchors = root.select("a[href]")
+
+        // Pre-index canonical /b/<id> title anchors once (O(N)) instead of rescanning the DOM per book (O(N^2)).
+        val titleAnchorsByPath = LinkedHashMap<String, Element>(allAnchors.size)
+        for (candidate in allAnchors) {
+            val absolute = absoluteUrl(pageUrl, candidate.attr("href")) ?: continue
+            val path = pathOf(absolute).trimEnd('/')
+            if (path.startsWith("/b/") && !titleAnchorsByPath.containsKey(path)) {
+                titleAnchorsByPath[path] = candidate
+            }
+        }
 
         // Classic flibusta.site /s/<id>: only FB2 download links are book boundaries.
         // This deliberately ignores navigation/sidebar/read links and mirrors the stable
         // /b/<id> + /b/<id>/fb2 relationship exposed by the series page.
-        root.select("a[href]").forEach { fb2Anchor ->
+        val fb2PathRegex = Regex("^/b/(\\d+)/fb2/?$")
+        allAnchors.forEach { fb2Anchor ->
             if (fb2Anchor.closest("#sidebar, #right, .sidebar, .right, #navigation, .navigation, #comments, .comments, #backpack, .backpack") != null) return@forEach
             val fb2Url = absoluteUrl(pageUrl, fb2Anchor.attr("href")) ?: return@forEach
-            val match = Regex("^/b/(\\d+)/fb2/?$").matchEntire(pathOf(fb2Url)) ?: return@forEach
+            val match = fb2PathRegex.matchEntire(pathOf(fb2Url)) ?: return@forEach
             val remoteId = match.groupValues[1]
             if (!seen.add(remoteId)) return@forEach
 
             val canonicalPath = "/b/$remoteId"
-            val titleAnchor = root.select("a[href]").firstOrNull { candidate ->
-                val absolute = absoluteUrl(pageUrl, candidate.attr("href")) ?: return@firstOrNull false
-                pathOf(absolute).trimEnd('/') == canonicalPath
-            } ?: return@forEach
+            val titleAnchor = titleAnchorsByPath[canonicalPath] ?: return@forEach
             val title = cleanClassicSeriesTitle(titleAnchor.text()).takeIf { it.length >= 2 } ?: return@forEach
             val row = titleAnchor.closest("li, tr, p, div") ?: titleAnchor.parent()
             val context = cleanText(row?.text().orEmpty())
@@ -382,11 +395,11 @@ abstract class BaseFlibustaParser(
 
     private fun extractSeriesNumber(document: Document, seriesTitle: String?): Int? {
         val title = seriesTitle ?: return null
-        val text = cleanText(document.body()?.text().orEmpty())
+        val text = cleanMainText(document)
         val escaped = Regex.escape(title)
         val patterns = listOf(
-            Regex("$escaped\\s*[#№]\\s*(\\d{1,4})", RegexOption.IGNORE_CASE),
-            Regex("$escaped.{0,30}?(?:книга|том)\\s*(\\d{1,4})", RegexOption.IGNORE_CASE)
+            Regex("(?iu)$escaped\\s*[#№]\\s*(\\d{1,4})"),
+            Regex("(?iu)$escaped.{0,30}?(?:книга|том)\\s*(\\d{1,4})")
         )
         return patterns.firstNotNullOfOrNull { it.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() }
     }
@@ -418,12 +431,19 @@ abstract class BaseFlibustaParser(
     }
 }
 
+internal fun cleanMainText(document: Document): String {
+    val root = document.selectFirst("#main, #content, #bodyContent, main, .content") ?: document.body() ?: return ""
+    val clone = root.clone()
+    clone.select("#comments, .comments, #sidebar, .sidebar, #right, .right, #navigation, .navigation").remove()
+    return cleanText(clone.text())
+}
+
 internal fun extractWaitSeconds(document: Document): Int {
-    val text = cleanText(document.body()?.text().orEmpty())
+    val text = cleanMainText(document)
     val patterns = listOf(
-        Regex("(?:время\\s+ожидания\\s*:?\\s*)(\\d{1,3})\\s*сек", RegexOption.IGNORE_CASE),
-        Regex("(?:через\\s+)(\\d{1,3})\\s*сек", RegexOption.IGNORE_CASE),
-        Regex("(?:wait|countdown)[^0-9]{0,20}(\\d{1,3})\\s*(?:s|sec|seconds?)", RegexOption.IGNORE_CASE)
+        Regex("(?iu)(?:время\\s+ожидания\\s*:?\\s*)(\\d{1,3})\\s*сек"),
+        Regex("(?iu)(?:через\\s+)(\\d{1,3})\\s*сек"),
+        Regex("(?i)(?:wait|countdown)[^0-9]{0,20}(\\d{1,3})\\s*(?:s|sec|seconds?)")
     )
     return patterns.firstNotNullOfOrNull { it.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() }
         ?.coerceIn(0, 120)
@@ -453,25 +473,27 @@ internal fun canonicalUrl(document: Document, fallback: String): String {
     return raw?.takeIf(String::isNotBlank)?.let { absoluteUrl(fallback, it) } ?: fallback
 }
 
-internal fun absoluteUrl(base: String, href: String): String? = runCatching {
-    URI(base).resolve(href.trim()).toString()
-}.getOrNull()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+internal fun absoluteUrl(base: String, href: String): String? =
+    org.audoiboo.tracker.plugin.SafeUri.resolve(base, href)
+        ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
 
-internal fun pathOf(url: String): String = runCatching { URI(url).path ?: "/" }.getOrDefault("/")
+internal fun pathOf(url: String): String =
+    org.audoiboo.tracker.plugin.SafeUri.parse(url)?.path ?: "/"
 
-internal fun hostOf(url: String): String = runCatching { URI(url).host.orEmpty().lowercase() }.getOrDefault("")
+internal fun hostOf(url: String): String =
+    org.audoiboo.tracker.plugin.SafeUri.parse(url)?.host.orEmpty().lowercase()
 
 internal fun sameHost(a: String, b: String): Boolean = hostOf(a).removePrefix("www.") == hostOf(b).removePrefix("www.")
 
 internal fun normalizeUrl(url: String): String = runCatching {
-    val uri = URI(url)
-    URI(uri.scheme?.lowercase(), uri.userInfo, uri.host?.lowercase(), uri.port, uri.path.trimEnd('/'), uri.query, null).toString()
+    val uri = org.audoiboo.tracker.plugin.SafeUri.parse(url) ?: return@runCatching url
+    URI(uri.scheme?.lowercase(), uri.userInfo, uri.host?.lowercase(), uri.port, uri.path.orEmpty().trimEnd('/'), uri.query, null).toString()
 }.getOrDefault(url).trimEnd('/')
 
 internal fun cleanText(value: String): String = value.replace('\u00a0', ' ').replace(Regex("\\s+"), " ").trim()
 
 private fun stripSiteSuffix(value: String): String = value
-    .replace(Regex("\\s*[|—-]\\s*Флибуста.*$", RegexOption.IGNORE_CASE), "")
+    .replace(Regex("(?iu)\\s*[|—-]\\s*Флибуста.*$"), "")
     .trim()
 
 private fun isKnownCommercialOrAdHost(host: String): Boolean {

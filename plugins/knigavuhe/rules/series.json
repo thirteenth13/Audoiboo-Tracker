@@ -2,7 +2,7 @@
   "operation": "seriesLookup",
   "series": {
     "title": "title || h1",
-    "titleRegex": "(?i)^(?:цикл\\s*[«\"“]?)?(.+?)(?:[»\"”]?\\s*[-—]\\s*слушать.*|[»\"”]?\\s+автор\\b|[»\"”]?\\s*$)",
+    "titleRegex": "(?iu)^(?:цикл\\s*[«\"“]?)?(.+?)(?:[»\"”]?\\s*[-—]\\s*слушать.*|[»\"”]?\\s+автор(?![\\p{L}\\p{N}_])|[»\"”]?\\s*$)",
     "followLink": "a[href*='/serie/']@href || a[href*='/series/']@href",
     "books": {
       "item": "a[href*='/book/']",

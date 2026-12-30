@@ -82,8 +82,19 @@ object Fb2Importer {
 
     private fun parseXml(bytes: ByteArray): BookDocument {
         if (bytes.size > MAX_FB2_BYTES) throw EbookImportException("FB2 XML is too large")
-        val prefix = bytes.copyOfRange(0, minOf(bytes.size, 8192)).toString(Charsets.UTF_8)
-        if (prefix.contains("<!DOCTYPE", ignoreCase = true) || prefix.contains("<!ENTITY", ignoreCase = true)) {
+        val head = bytes.copyOfRange(0, minOf(bytes.size, 8192))
+        val prefixes = buildList {
+            add(head.toString(Charsets.UTF_8))
+            val hasUtf16Bom = head.size >= 2 && (
+                (head[0] == 0xFF.toByte() && head[1] == 0xFE.toByte()) ||
+                    (head[0] == 0xFE.toByte() && head[1] == 0xFF.toByte())
+                )
+            if (hasUtf16Bom || head.any { it == 0.toByte() }) {
+                add(head.toString(Charsets.UTF_16LE))
+                add(head.toString(Charsets.UTF_16BE))
+            }
+        }
+        if (prefixes.any { it.contains("<!DOCTYPE", ignoreCase = true) || it.contains("<!ENTITY", ignoreCase = true) }) {
             throw EbookImportException("FB2 XML contains a forbidden DOCTYPE/entity declaration")
         }
         val factory = DocumentBuilderFactory.newInstance()

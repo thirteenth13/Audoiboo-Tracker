@@ -12,22 +12,34 @@ import java.net.URI
 object DirectSiteMediaResolver {
     data class Result(val mediaUrls: List<String>, val diagnostics: List<String>)
 
-    fun resolve(manifest: PluginPackageManifest, pageUrl: String): Result? = runCatching {
+    fun resolve(manifest: PluginPackageManifest, pageUrl: String): Result? =
+        resolveWithFetcher(manifest, pageUrl, ::get)
+
+    internal fun resolveWithFetcher(
+        manifest: PluginPackageManifest,
+        pageUrl: String,
+        fetcher: (String, Map<String, String>) -> PluginHttpResponse?
+    ): Result? = runCatching {
         when (manifest.id) {
-            "baza-knig" -> resolveBaza(manifest, pageUrl)
-            "knigavuhe" -> resolveKnigavuhe(manifest, pageUrl)
-            "izib" -> resolveIzib(manifest, pageUrl)
-            "lis10book" -> resolveLis10book(manifest, pageUrl)
+            "baza-knig" -> resolveBaza(manifest, pageUrl, fetcher)
+            "knigavuhe" -> resolveKnigavuhe(manifest, pageUrl, fetcher)
+            "izib" -> resolveIzib(manifest, pageUrl, fetcher)
+            "lis10book" -> resolveLis10book(manifest, pageUrl, fetcher)
+            "poleknig" -> resolvePoleknig(manifest, pageUrl, fetcher)
             else -> null
         }
     }.getOrNull()?.takeIf { it.mediaUrls.isNotEmpty() }
 
-    private fun resolveBaza(manifest: PluginPackageManifest, pageUrl: String): Result? {
-        val page = get(pageUrl) ?: return null
+    private fun resolveBaza(
+        manifest: PluginPackageManifest,
+        pageUrl: String,
+        fetcher: (String, Map<String, String>) -> PluginHttpResponse?
+    ): Result? {
+        val page = fetcher(pageUrl, emptyMap()) ?: return null
         if (page.statusCode !in 200..299) return null
         val playlistUrl = extractBazaPlaylistUrl(page.body, page.finalUrl) ?: return null
         if (!hostAllowed(playlistUrl, manifest.permissions.effectiveDownloadHosts + setOf("redirectto.cc"))) return null
-        val playlist = get(playlistUrl) ?: return null
+        val playlist = fetcher(playlistUrl, emptyMap()) ?: return null
         if (playlist.statusCode !in 200..299) return null
         val urls = BazaPlaylistPolicy.extract(
             responseBody = playlist.body,
@@ -42,8 +54,12 @@ object DirectSiteMediaResolver {
         ))
     }
 
-    private fun resolveKnigavuhe(manifest: PluginPackageManifest, pageUrl: String): Result? {
-        val page = get(pageUrl) ?: return null
+    private fun resolveKnigavuhe(
+        manifest: PluginPackageManifest,
+        pageUrl: String,
+        fetcher: (String, Map<String, String>) -> PluginHttpResponse?
+    ): Result? {
+        val page = fetcher(pageUrl, emptyMap()) ?: return null
         if (page.statusCode !in 200..299) return null
 
         extractKnigavuheMergedPlaylist(page.body)?.let { merged ->
@@ -58,10 +74,10 @@ object DirectSiteMediaResolver {
         }
 
         val bookId = extractKnigavuheBookId(page.body) ?: return null
-        val origin = URI(page.finalUrl)
+        val origin = SafeUri.parse(page.finalUrl) ?: return null
         val base = "${origin.scheme}://${origin.authority}"
         val playUrl = "$base/play/id/$bookId"
-        val playResponse = get(
+        val playResponse = fetcher(
             playUrl,
             mapOf(
                 "X-Requested-With" to "XMLHttpRequest",
@@ -83,7 +99,7 @@ object DirectSiteMediaResolver {
         }
 
         val apiUrl = "$base/ajax/book_data/$bookId/"
-        val response = get(apiUrl) ?: return null
+        val response = fetcher(apiUrl, emptyMap()) ?: return null
         if (response.statusCode !in 200..299) return null
         val root = runCatching { JSONArray(response.body) }.getOrNull()
         val init = root?.optJSONObject(1)?.optJSONObject("result")?.optJSONObject("init_data")
@@ -139,11 +155,17 @@ object DirectSiteMediaResolver {
         }
     }.distinct()
 
-    private fun resolveIzib(manifest: PluginPackageManifest, pageUrl: String): Result? {
-        val page = get(pageUrl) ?: return null
+    private fun resolveIzib(
+        manifest: PluginPackageManifest,
+        pageUrl: String,
+        fetcher: (String, Map<String, String>) -> PluginHttpResponse?
+    ): Result? {
+        val page = fetcher(pageUrl, emptyMap()) ?: return null
         if (page.statusCode !in 200..299) return null
         val configText = extractBalancedObjectAfter(page.body, "new XSPlayer(") ?: return null
-        val cfg = JSONObject(configText)
+        val cfg = runCatching { JSONObject(configText) }.getOrElse {
+            JSONObject(sanitizeJsObjectLiteral(configText))
+        }
         val tracks = cfg.optJSONArray("tracks") ?: return null
         val urls = IzibXsPlayerPolicy.extract(
             config = cfg,
@@ -158,12 +180,16 @@ object DirectSiteMediaResolver {
         ))
     }
 
-    private fun resolveLis10book(manifest: PluginPackageManifest, pageUrl: String): Result? {
-        val uri = URI(pageUrl)
+    private fun resolveLis10book(
+        manifest: PluginPackageManifest,
+        pageUrl: String,
+        fetcher: (String, Map<String, String>) -> PluginHttpResponse?
+    ): Result? {
+        val uri = SafeUri.parse(pageUrl) ?: return null
         val match = Regex("^/audio/([^/]+)/?").find(uri.path.orEmpty()) ?: return null
         val slug = match.groupValues[1]
         val apiUrl = "${uri.scheme}://${uri.authority}/api/p/$slug"
-        val response = get(apiUrl) ?: return null
+        val response = fetcher(apiUrl, emptyMap()) ?: return null
         if (response.statusCode !in 200..299) return null
         val ordered = Lis10BookPlaylistPolicy.extract(
             responseBody = response.body,
@@ -177,8 +203,39 @@ object DirectSiteMediaResolver {
         ))
     }
 
+    private fun resolvePoleknig(
+        manifest: PluginPackageManifest,
+        pageUrl: String,
+        fetcher: (String, Map<String, String>) -> PluginHttpResponse?
+    ): Result? {
+        val uri = SafeUri.parse(pageUrl) ?: return null
+        val bookId = Regex("^/books/(\\d+)(?:/|$)").find(uri.path.orEmpty())?.groupValues?.getOrNull(1)
+            ?: return null
+        val playlistUrl = "${uri.scheme}://${uri.authority}/books/$bookId/playlist.txt"
+        val response = fetcher(
+            playlistUrl,
+            mapOf(
+                "Referer" to pageUrl,
+                "Accept" to "application/json,text/plain,*/*",
+                "X-Requested-With" to "XMLHttpRequest"
+            )
+        ) ?: return null
+        if (response.statusCode !in 200..299) return null
+        val urls = PoleknigPlaylistPolicy.extract(response.body, response.finalUrl)
+            .filter { url ->
+                hostAllowed(url, manifest.permissions.effectiveDownloadHosts) &&
+                    (isHttpMedia(url) || isPoleknigResolver(url))
+            }
+            .distinct()
+        if (urls.isEmpty()) return null
+        return Result(urls, listOf(
+            "poleknig-playlist=/books/$bookId/playlist.txt",
+            "media=${urls.size}"
+        ))
+    }
+
     private fun get(url: String, headers: Map<String, String> = emptyMap()): PluginHttpResponse? = runCatching {
-        HostPluginHttpTransport.get(PluginHttpRequest(url, headers), 8L * 1024L * 1024L)
+        HostPluginHttpTransport.getWithRedirects(url, headers, maxResponseBytes = 8L * 1024L * 1024L)
     }.getOrNull()
 
     private fun extractBazaPlaylistUrl(html: String, baseUrl: String): String? {
@@ -231,26 +288,77 @@ object DirectSiteMediaResolver {
         return extractBalanced(text, start, '[', ']')
     }
 
-    private fun extractBalanced(text: String, start: Int, open: Char, close: Char): String? {
+    internal fun extractBalanced(text: String, start: Int, open: Char, close: Char): String? {
         var depth = 0
         var quote: Char? = null
         var escaped = false
-        for (i in start until text.length) {
+        var i = start
+        while (i < text.length) {
             val c = text[i]
             if (quote != null) {
                 if (escaped) escaped = false
                 else if (c == '\\') escaped = true
                 else if (c == quote) quote = null
+                i++
                 continue
             }
-            if (c == '\"' || c == '\'') { quote = c; continue }
+            if (c == '/' && i + 1 < text.length) {
+                val next = text[i + 1]
+                if (next == '/') {
+                    val eol = text.indexOf('\n', i + 2)
+                    i = if (eol < 0) text.length else eol + 1
+                    continue
+                }
+                if (next == '*') {
+                    val end = text.indexOf("*/", i + 2)
+                    i = if (end < 0) text.length else end + 2
+                    continue
+                }
+            }
+            if (c == '\"' || c == '\'' || c == '`') { quote = c; i++; continue }
             if (c == open) depth++
             if (c == close) {
                 depth--
                 if (depth == 0) return text.substring(start, i + 1)
             }
+            i++
         }
         return null
+    }
+
+    internal fun sanitizeJsObjectLiteral(raw: String): String {
+        val noComments = StringBuilder(raw.length)
+        var quote: Char? = null
+        var escaped = false
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            if (quote != null) {
+                noComments.append(c)
+                if (escaped) escaped = false
+                else if (c == '\\') escaped = true
+                else if (c == quote) quote = null
+                i++
+                continue
+            }
+            if (c == '/' && i + 1 < raw.length) {
+                val next = raw[i + 1]
+                if (next == '/') {
+                    val eol = raw.indexOf('\n', i + 2)
+                    i = if (eol < 0) raw.length else eol
+                    continue
+                }
+                if (next == '*') {
+                    val end = raw.indexOf("*/", i + 2)
+                    i = if (end < 0) raw.length else end + 2
+                    continue
+                }
+            }
+            if (c == '\"' || c == '\'') quote = c
+            noComments.append(c)
+            i++
+        }
+        return noComments.toString().replace(Regex(",\\s*([}\\]])"), "$1")
     }
 
     private fun extractJsonMedia(raw: String, baseUrl: String): List<String> {
@@ -286,20 +394,22 @@ object DirectSiteMediaResolver {
         .map { obj.optString(it).trim().replace("\\/", "/") }
         .firstOrNull { it.startsWith("http://") || it.startsWith("https://") }
 
-    private fun resolveUrl(baseUrl: String, raw: String?): String? = runCatching {
-        val value = raw?.trim()?.replace("\\/", "/").orEmpty()
-        if (value.isBlank()) return@runCatching null
-        URI(baseUrl).resolve(value).toString()
-    }.getOrNull()
+    private fun resolveUrl(baseUrl: String, raw: String?): String? = SafeUri.resolve(baseUrl, raw)
 
-    private fun isHttpMedia(url: String): Boolean = runCatching {
-        val uri = URI(url)
+    private fun isHttpMedia(url: String): Boolean {
+        val uri = SafeUri.parse(url) ?: return false
         val ext = uri.path.orEmpty().substringAfterLast('.', "").lowercase()
-        uri.scheme?.lowercase() in setOf("http", "https") && ext in setOf("mp3", "m4a", "m4b", "aac", "ogg", "opus", "flac")
-    }.getOrDefault(false)
+        return uri.scheme?.lowercase() in setOf("http", "https") && ext in setOf("mp3", "m4a", "m4b", "aac", "ogg", "opus", "flac")
+    }
 
-    private fun hostAllowed(url: String, allowed: Set<String>): Boolean = runCatching {
-        val host = URI(url).host?.lowercase().orEmpty()
-        allowed.any { a -> host == a.lowercase() || host.endsWith(".${a.lowercase()}") }
-    }.getOrDefault(false)
+    private fun isPoleknigResolver(url: String): Boolean {
+        val uri = SafeUri.parse(url) ?: return false
+        return uri.scheme?.lowercase() in setOf("http", "https") &&
+            Regex("^/files/\\d+/?$").matches(uri.path.orEmpty())
+    }
+
+    private fun hostAllowed(url: String, allowed: Set<String>): Boolean {
+        val host = SafeUri.parse(url)?.host?.lowercase().orEmpty()
+        return allowed.any { a -> host == a.lowercase() || host.endsWith(".${a.lowercase()}") }
+    }
 }

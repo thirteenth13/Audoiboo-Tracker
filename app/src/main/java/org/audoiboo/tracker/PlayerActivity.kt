@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -142,10 +143,10 @@ private fun PlayerScreen(activity: ComponentActivity, initialDir: String?, initi
         }
     }
     var queueDirs by remember { mutableStateOf(initialSnapshot?.queue?.takeIf { it.isNotEmpty() } ?: PlaybackQueueStore.current(activity)) }
-    var activeDir by remember { mutableStateOf(initialDir ?: initialSnapshot?.dir ?: PlayerExtras.resume(activity)?.dir) }
-    var requestedTitle by remember { mutableStateOf(initialTitle ?: initialSnapshot?.title ?: PlayerExtras.resume(activity)?.title) }
-    var page by remember { mutableStateOf(if (initialDir.isNullOrBlank()) PlayerPage.LIBRARY else PlayerPage.PLAYER) }
-    var selectedSeries by remember { mutableStateOf<String?>(null) }
+    var activeDir by rememberSaveable { mutableStateOf(initialDir ?: initialSnapshot?.dir ?: PlayerExtras.resume(activity)?.dir) }
+    var requestedTitle by rememberSaveable { mutableStateOf(initialTitle ?: initialSnapshot?.title ?: PlayerExtras.resume(activity)?.title) }
+    var page by rememberSaveable { mutableStateOf(if (initialDir.isNullOrBlank()) PlayerPage.LIBRARY else PlayerPage.PLAYER) }
+    var selectedSeries by rememberSaveable { mutableStateOf<String?>(null) }
     var tracks by remember { mutableStateOf<List<AudioTrack>>(emptyList()) }
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var index by remember { mutableIntStateOf(0) }
@@ -155,10 +156,10 @@ private fun PlayerScreen(activity: ComponentActivity, initialDir: String?, initi
     var speed by remember { mutableFloatStateOf(PlayerExtras.speedFor(activity, activeDir)) }
     var sleepUntil by remember { mutableLongStateOf(0L) }
     var sleepAtEndOfTrack by remember { mutableStateOf(false) }
-    var showList by remember { mutableStateOf(false) }
+    var showList by rememberSaveable { mutableStateOf(false) }
     var bookmarkDialog by remember { mutableStateOf(false) }
     var bookmarkNote by remember { mutableStateOf("") }
-    var showBookmarks by remember { mutableStateOf(false) }
+    var showBookmarks by rememberSaveable { mutableStateOf(false) }
     var lastTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var lastPlaybackError by remember { mutableStateOf<String?>(null) }
     var loadPlaylistJob by remember { mutableStateOf<Job?>(null) }
@@ -337,7 +338,7 @@ private fun PlayerScreen(activity: ComponentActivity, initialDir: String?, initi
 }
 
 @Composable private fun LibraryScreen(modifier:Modifier,context:Context,books:List<AudioBookGroup>,queue:List<String>,trackPositions:Map<String,Long>,brokenUris:Set<String>,durationRevision:Int,onRefresh:()->Unit,onClean:()->Unit,onSelect:(AudioBookGroup)->Unit,onSeries:(String)->Unit,onQueue:(AudioBookGroup)->Unit,onNext:(AudioBookGroup)->Unit,onQueueSeries:(AudioBookGroup)->Unit){
-    var filter by remember{mutableStateOf(LibraryFilter.ALL)};var query by remember{mutableStateOf("")};var sort by remember{mutableStateOf(LibrarySort.SERIES)};var sortMenu by remember{mutableStateOf(false)}
+    var filter by rememberSaveable{mutableStateOf(LibraryFilter.ALL)};var query by rememberSaveable{mutableStateOf("")};var sort by rememberSaveable{mutableStateOf(LibrarySort.SERIES)};var sortMenu by remember{mutableStateOf(false)}
     val progressByDir = remember(books, trackPositions, brokenUris, durationRevision) { books.associate { it.relativeDir to bookProgress(context, it) } }
     val resume=PlayerExtras.resume(context);val resumeBook=books.firstOrNull{it.relativeDir==resume?.dir}
     val visible=books.filter{b->val p=progressByDir[b.relativeDir]?:bookProgress(context,b);val f=when(filter){LibraryFilter.ALL->true;LibraryFilter.NEW->!p.started&&!p.finished;LibraryFilter.STARTED->p.started&&!p.finished;LibraryFilter.READ->p.finished};f&&(query.isBlank()||b.title.contains(query,true)||b.seriesName?.contains(query,true)==true||PlayerExtras.tags(context,b.relativeDir).any{it.contains(query,true)})}.let{list->when(sort){LibrarySort.SERIES->list.sortedWith(compareBy<AudioBookGroup>{it.seriesName?:"~"}.thenBy{it.seriesIndex});LibrarySort.RECENT->list.sortedByDescending{b->PlayerExtras.history(context).firstOrNull{it.dir==b.relativeDir}?.at?:0};LibrarySort.TITLE->list.sortedBy{it.title.lowercase()};LibrarySort.PROGRESS->list.sortedByDescending{progressByDir[it.relativeDir]?.fraction?:0f}}}

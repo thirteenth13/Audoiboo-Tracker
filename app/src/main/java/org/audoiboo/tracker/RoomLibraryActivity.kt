@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -45,12 +46,12 @@ private data class PendingSeriesReview(val url: String, val fallbackToBrowser: B
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RoomLibraryScreen(activity: ComponentActivity) {
-    var tab by remember { mutableStateOf(RoomLibraryTab.SERIES) }
-    var query by remember { mutableStateOf("") }
-    var bookFilter by remember { mutableStateOf(RoomBookFilter.ALL) }
-    var selectedSeries by remember { mutableStateOf<String?>(null) }
-    var showAdd by remember { mutableStateOf(false) }
-    var addUrl by remember { mutableStateOf("") }
+    var tab by rememberSaveable { mutableStateOf(RoomLibraryTab.SERIES) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var bookFilter by rememberSaveable { mutableStateOf(RoomBookFilter.ALL) }
+    var selectedSeries by rememberSaveable { mutableStateOf<String?>(null) }
+    var showAdd by rememberSaveable { mutableStateOf(false) }
+    var addUrl by rememberSaveable { mutableStateOf("") }
     var syncing by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showTopMenu by remember { mutableStateOf(false) }

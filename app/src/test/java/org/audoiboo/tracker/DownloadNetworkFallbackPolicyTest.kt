@@ -84,4 +84,16 @@ class DownloadNetworkFallbackPolicyTest {
         assertNull(DownloadNetworkFallbackPolicy.sanitizeReferer("not a url"))
         assertNull(DownloadNetworkFallbackPolicy.sanitizeReferer("https://"))
     }
+
+    @Test fun sanitizeRefererStripsUnicodeFragmentsAndUserinfoForOkHttpHeader() {
+        val sanitized = DownloadNetworkFallbackPolicy.sanitizeReferer(
+            "https://user:secret@example.com/books/123?part=1#привіт"
+        )
+        assertEquals("https://example.com/books/123?part=1", sanitized)
+        val request = Request.Builder()
+            .url("https://example.com/archive.zip")
+            .header("Referer", sanitized!!)
+            .build()
+        assertEquals("https://example.com/books/123?part=1", request.header("Referer"))
+    }
 }

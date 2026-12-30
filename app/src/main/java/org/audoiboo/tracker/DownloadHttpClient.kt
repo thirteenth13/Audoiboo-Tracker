@@ -22,7 +22,14 @@ internal object DownloadNetworkFallbackPolicy {
     fun sanitizeReferer(referer: String): String? {
         val trimmed = referer.trim()
         if (trimmed.isEmpty() || trimmed.any { it.code < 0x20 || it.code == 0x7F }) return null
-        return trimmed.toHttpUrlOrNull()?.toString()
+        return trimmed.toHttpUrlOrNull()
+            ?.newBuilder()
+            ?.fragment(null)
+            ?.username("")
+            ?.password("")
+            ?.build()
+            ?.toString()
+            ?.takeIf { value -> value.all { it.code in 0x20..0x7E } }
     }
 
     fun shouldRetryViaProxy(error: Throwable, proxy: NetworkProxyConfig): Boolean {

@@ -28,6 +28,16 @@ internal object PlayerLibraryMigrationPolicy {
     fun shouldClearLegacyPrefs(roomCount: Int, parsedCount: Int, rawWasPresent: Boolean): Boolean =
         rawWasPresent && (roomCount > 0 || parsedCount > 0)
 
+    fun isValidBackupPayload(obj: JSONObject): Boolean {
+        if (!obj.has("items") || obj.isNull("items")) return true
+        val raw = obj.opt("items") as? String ?: return false
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return false
+        for (i in 0 until arr.length()) {
+            if (arr.optJSONObject(i) == null) return false
+        }
+        return true
+    }
+
     fun toBackupJson(items: List<PlayerLibraryItem>): JSONObject {
         val arr = JSONArray()
         items.forEach { item ->

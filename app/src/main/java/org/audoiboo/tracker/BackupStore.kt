@@ -8,6 +8,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.audoiboo.tracker.plugin.SourceMetadataBackupCodec
 import org.audoiboo.tracker.plugin.SourceMetadataDatabase
@@ -24,6 +26,7 @@ object BackupStore {
     private const val AUTO_PATH = "auto_backup_path"
     const val DEFAULT_AUTO_PATH = "/storage/emulated/0/Download/Audoiboo/"
     private val restoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val restoreMutex = Mutex()
 
     fun exportJson(context: Context): String = exportJson(context, true, true, true)
 
@@ -92,7 +95,7 @@ object BackupStore {
         restoreWithRollback(context.applicationContext, root)
     }
 
-    private suspend fun restoreWithRollback(context: Context, root: JSONObject) {
+    private suspend fun restoreWithRollback(context: Context, root: JSONObject) = restoreMutex.withLock {
         val app = context.applicationContext
         val networkFallbackSnapshot = BackupSanitizationPolicy.snapshotNetworkFallback(
             app.getSharedPreferences("network_fallback", Context.MODE_PRIVATE).all
@@ -140,11 +143,13 @@ object BackupStore {
         val arraySections = arrayOf("roomPlaybackQueue")
         val sourceMetadataValid = !root.has("sourceMetadata") || root.isNull("sourceMetadata") ||
             (root.optJSONObject("sourceMetadata")?.let { SourceMetadataBackupCodec.decode(it) != null } == true)
+        val playerLibraryValid = !root.has("playerLibrary") || root.isNull("playerLibrary") ||
+            (root.optJSONObject("playerLibrary")?.let { PlayerLibraryMigrationPolicy.isValidBackupPayload(it) } == true)
         val sectionsValid = objectSections.all { key ->
             !root.has(key) || root.isNull(key) || root.opt(key) is JSONObject
         } && arraySections.all { key ->
             !root.has(key) || root.isNull(key) || root.opt(key) is JSONArray
-        } && sourceMetadataValid
+        } && sourceMetadataValid && playerLibraryValid
         BackupFormatPolicy.validate(
             format = format,
             hasTracker = root.has("tracker"),

@@ -170,8 +170,28 @@ internal object PlayerLibrary {
         return state.value
     }
 
+    suspend fun allFromRoom(context: Context): List<PlayerLibraryItem> {
+        val app = context.applicationContext
+        initialize(app)
+        return withContext(writeDispatcher) {
+            writeMutex.withLock {
+                ensureMigratedLocked(app)
+                val rows = AudoibooDatabase.get(app).libraryDao().playerLibrary().map { it.toLibraryItem() }
+                synchronized(stateLock) {
+                    if (inFlightWrites == 0) state.value = rows
+                }
+                rows
+            }
+        }
+    }
+
     fun forPath(context: Context, relativeDir: String?): List<PlayerLibraryItem> {
         val all = all(context)
+        return if (relativeDir.isNullOrBlank()) all else all.filter { it.relativePath.contains(relativeDir, ignoreCase = true) }
+    }
+
+    suspend fun forPathFromRoom(context: Context, relativeDir: String?): List<PlayerLibraryItem> {
+        val all = allFromRoom(context)
         return if (relativeDir.isNullOrBlank()) all else all.filter { it.relativePath.contains(relativeDir, ignoreCase = true) }
     }
 

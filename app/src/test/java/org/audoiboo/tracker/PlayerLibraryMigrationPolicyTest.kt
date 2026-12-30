@@ -1,5 +1,7 @@
 package org.audoiboo.tracker
 
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -59,5 +61,36 @@ class PlayerLibraryMigrationPolicyTest {
         val rawItems = backupObj.getString("items")
         val restored = PlayerLibraryMigrationPolicy.parseLegacyJson(rawItems)
         assertEquals(items, restored)
+    }
+
+    @Test fun acceptsEmptyObjectNullItemsAndValidItemsArrayString() {
+        assertTrue(PlayerLibraryMigrationPolicy.isValidBackupPayload(JSONObject()))
+        assertTrue(PlayerLibraryMigrationPolicy.isValidBackupPayload(JSONObject().put("items", JSONObject.NULL)))
+        assertTrue(PlayerLibraryMigrationPolicy.isValidBackupPayload(JSONObject().put("items", "[]")))
+        assertTrue(
+            PlayerLibraryMigrationPolicy.isValidBackupPayload(
+                JSONObject().put(
+                    "items",
+                    """[{"uri":"content://a/1","name":"01.mp3","relativePath":"Download/Audoiboo/Book"}]"""
+                )
+            )
+        )
+    }
+
+    @Test fun rejectsMalformedNonStringAndNonObjectElementPayloads() {
+        assertFalse(PlayerLibraryMigrationPolicy.isValidBackupPayload(JSONObject().put("items", "{broken")))
+        assertFalse(PlayerLibraryMigrationPolicy.isValidBackupPayload(JSONObject().put("items", "")))
+        assertFalse(PlayerLibraryMigrationPolicy.isValidBackupPayload(JSONObject().put("items", """{"uri":"content://a/1"}""")))
+        assertFalse(PlayerLibraryMigrationPolicy.isValidBackupPayload(JSONObject().put("items", 123)))
+        assertFalse(PlayerLibraryMigrationPolicy.isValidBackupPayload(JSONObject().put("items", true)))
+        assertFalse(PlayerLibraryMigrationPolicy.isValidBackupPayload(JSONObject().put("items", JSONArray())))
+        assertFalse(PlayerLibraryMigrationPolicy.isValidBackupPayload(JSONObject().put("items", JSONObject())))
+        assertFalse(
+            PlayerLibraryMigrationPolicy.isValidBackupPayload(
+                JSONObject().put("items", """[{"uri":"content://a/1"},"not-an-object"]""")
+            )
+        )
+        assertFalse(PlayerLibraryMigrationPolicy.isValidBackupPayload(JSONObject().put("items", "[123]")))
+        assertFalse(PlayerLibraryMigrationPolicy.isValidBackupPayload(JSONObject().put("items", "[null]")))
     }
 }
